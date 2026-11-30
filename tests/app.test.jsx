@@ -187,3 +187,47 @@ describe('weekly routines', () => {
     expect(stored().tasks.filter(task => task.routineId === 'other' || task.routineId === 'inactive')).toHaveLength(0);
   });
 });
+
+describe('local recovery', () => {
+  const backupFile = contents => {
+    const file = new File(['backup'], 'backup.json', { type: 'application/json' });
+    Object.defineProperty(file, 'text', { value: async () => contents });
+    return file;
+  };
+
+  it('keeps original data on invalid or cancelled recovery and restores only after confirmation', async () => {
+    const broken = '{broken';
+    const cloudConfig = 'untouched-config';
+    localStorage.setItem(STORAGE_KEY, broken);
+    localStorage.setItem('setareh-family-firebase-config-v1', cloudConfig);
+    render(<App />);
+    const input = screen.getByLabelText('بازیابی از فایل پشتیبان');
+    fireEvent.change(input, { target: { files: [backupFile('{invalid')] } });
+    await screen.findByRole('alert');
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(broken);
+    vi.mocked(window.confirm).mockReturnValue(false);
+    const backup = JSON.stringify({ format: 'setareh-family-backup-v1', data: fixture(), firebaseConfig: { projectId: 'not-imported' } });
+    fireEvent.change(input, { target: { files: [backupFile(backup)] } });
+    await waitFor(() => expect(window.confirm).toHaveBeenCalledOnce());
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(broken);
+    vi.mocked(window.confirm).mockReturnValue(true);
+    fireEvent.change(input, { target: { files: [backupFile(backup)] } });
+    await waitFor(() => expect(stored().children[0].name).toBe('آوا'));
+    expect(screen.getByRole('heading', { name: 'قفل والد را تنظیم کنید' })).toBeTruthy();
+    expect(localStorage.getItem('setareh-family-firebase-config-v1')).toBe(cloudConfig);
+  });
+
+  it('requires the existing parent PIN before replacing damaged data', async () => {
+    localStorage.setItem(STORAGE_KEY, '{broken');
+    await saveParentPin('1234');
+    render(<App />);
+    expect(screen.queryByLabelText('بازیابی از فایل پشتیبان')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'ورود والد برای بازیابی' }));
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    const input = await screen.findByLabelText('بازیابی از فایل پشتیبان');
+    fireEvent.change(input, { target: { files: [backupFile(JSON.stringify(fixture()))] } });
+    await waitFor(() => expect(stored().children[0].name).toBe('آوا'));
+    expect(await screen.findByRole('navigation', { name: 'منوی اصلی' })).toBeTruthy();
+  });
+});

@@ -185,7 +185,7 @@ function loadData(): AppData {
 }
 
 function App() {
-  const [initial] = useState(() => { try { return { data: loadData(), error: false }; } catch { return { data: freshData(), error: true }; } });
+  const [initial, setInitial] = useState(() => { try { return { data: loadData(), error: false }; } catch { return { data: freshData(), error: true }; } });
   const [data, setData] = useState<AppData>(initial.data);
   const [firebaseConfig, setFirebaseConfig] = useState<FamilyFirebaseConfig | null>(readFirebaseConfig);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
@@ -201,6 +201,9 @@ function App() {
   const dataRef = useRef(data);
   dataRef.current = data;
   const [accessMode, setAccessMode] = useState<'setup' | 'locked' | 'parent' | 'kid'>(() => hasParentPin() ? 'locked' : 'setup');
+  const [recoveryAuthorized, setRecoveryAuthorized] = useState(() => !hasParentPin());
+  const [recoveryUnlock, setRecoveryUnlock] = useState(false);
+  const [recoveryError, setRecoveryError] = useState('');
   const [activeKidId, setActiveKidId] = useState('');
   const [reminderPreferences, setReminderPreferences] = useState(readReminderPreferences);
   const [reminderMessage, setReminderMessage] = useState('');
@@ -229,7 +232,7 @@ function App() {
     if (initial.error) return;
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
     catch { setToast('ذخیره‌سازی دستگاه انجام نشد؛ فضای خالی دستگاه را بررسی و از اطلاعات پشتیبان بگیرید.'); }
-  }, [data]);
+  }, [data, initial.error]);
   useEffect(() => {
     if (initial.error) return;
     if (!firebaseConfig) { setCloudUser(null); setCloudStatus('unconfigured'); setCloudReady(false); return; }
@@ -244,7 +247,7 @@ function App() {
       pendingCloudData.current = null;
       setCanUseCloudData(false);
     }, error => { setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error)); });
-  }, [firebaseConfig]);
+  }, [firebaseConfig, initial.error]);
   useEffect(() => {
     if (initial.error || !firebaseConfig || !cloudUser) return;
     setCloudReady(false);
@@ -287,7 +290,7 @@ function App() {
       setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error));
     });
     return () => unsubscribe();
-  }, [firebaseConfig, cloudUser]);
+  }, [firebaseConfig, cloudUser, initial.error]);
   useEffect(() => {
     if (!firebaseConfig || !cloudUser || !cloudReady || cloudStatus !== 'online' || cloudWritePending) return;
     const serialized = JSON.stringify(data);
@@ -635,7 +638,29 @@ function App() {
     } catch { setToast('فایل پشتیبان معتبر نیست.'); }
   };
 
-  if (initial.error) return <main className="access-screen" dir="rtl"><section className="access-card"><h1>اطلاعات دستگاه خوانده نشد</h1><p>برای جلوگیری از حذف اطلاعات، ذخیره‌سازی و همگام‌سازی متوقف شد. داده‌های اصلی تغییر نکرده‌اند. در صورت امکان از آن‌ها نسخه پشتیبان بگیرید.</p><button className="primary-btn" onClick={() => { try { const raw = localStorage.getItem(STORAGE_KEY); if (raw === null) return; const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = 'setareh-recovery.json'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); } catch { setToast('دسترسی به اطلاعات دستگاه ممکن نیست.'); } }}>دانلود اطلاعات اصلی</button>{toast && <p role="alert">{toast}</p>}</section></main>;
+  const recoverLocalBackup = async (file?: File) => {
+    if (!file || !recoveryAuthorized) return;
+    setRecoveryError('');
+    let imported: unknown;
+    try {
+      const backup: unknown = JSON.parse(await file.text());
+      imported = isRecord(backup) && 'data' in backup ? backup.data : backup;
+      if (!validAppData(imported)) throw new Error('invalid backup');
+    } catch { setRecoveryError('فایل پشتیبان معتبر یا سازگار نیست؛ اطلاعات اصلی تغییر نکرده است.'); return; }
+    if (!window.confirm('اطلاعات کنونی دستگاه با این پشتیبان جایگزین شود؟ ابتدا اطلاعات اصلی را دانلود کنید.')) return;
+    const recovered = imported as AppData;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(recovered)); }
+    catch { setRecoveryError('ذخیرهٔ پشتیبان ممکن نشد؛ اطلاعات اصلی تغییر نکرده است.'); return; }
+    const day = todayKey();
+    const restored = { ...recovered, requests: recovered.requests ?? [], tasks: recovered.dayKey === day ? recovered.tasks : rolloverTasks(recovered.tasks, recovered.routines, day), dayKey: day };
+    setData(restored);
+    setInitial({ data: restored, error: false });
+    setAccessMode(hasParentPin() ? 'parent' : 'setup');
+    setToast('اطلاعات دستگاه از پشتیبان بازیابی شد؛ تنظیمات Firebase تغییر نکرده است.');
+  };
+
+  if (initial.error && recoveryUnlock) return <AccessGate mode="locked" childrenList={[]} onUnlocked={() => { setRecoveryAuthorized(true); setRecoveryUnlock(false); }} onKidMode={() => {}}/>;
+  if (initial.error) return <main className="access-screen" dir="rtl"><section className="access-card"><h1>اطلاعات دستگاه خوانده نشد</h1><p>برای جلوگیری از حذف اطلاعات، ذخیره‌سازی و همگام‌سازی متوقف شد. ابتدا اطلاعات اصلی را دانلود کنید؛ سپس می‌توانید یک پشتیبان معتبر را جایگزین کنید.</p><button className="primary-btn" onClick={() => { try { const raw = localStorage.getItem(STORAGE_KEY); if (raw === null) return; const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = 'setareh-recovery.json'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); } catch { setRecoveryError('دسترسی به اطلاعات دستگاه ممکن نیست.'); } }}>دانلود اطلاعات اصلی</button>{recoveryAuthorized ? <label className="recovery-import">بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void recoverLocalBackup(event.target.files?.[0]); event.target.value = ''; }}/></label> : <button className="soft-btn recovery-unlock" onClick={() => setRecoveryUnlock(true)}>ورود والد برای بازیابی</button>}<p>در این مرحله تنظیمات حساب ابری تغییر نمی‌کند.</p>{recoveryError && <p role="alert">{recoveryError}</p>}</section></main>;
   if (accessMode === 'setup' || accessMode === 'locked') return <AccessGate mode={accessMode} childrenList={data.children} onUnlocked={() => setAccessMode('parent')} onKidMode={childId => { setActiveKidId(childId); setAccessMode('kid'); }}/>
   if (accessMode === 'kid') return <KidMode child={data.children.find(child => child.id === activeKidId)} tasks={data.tasks} rewards={data.rewards} requests={data.requests ?? []} rate={data.pointsToToman} onSubmitTask={submitTaskForApproval} onRequestReward={requestReward} onExit={() => setAccessMode('locked')}/>;
 
