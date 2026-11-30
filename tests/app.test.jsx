@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { webcrypto } from 'node:crypto';
+import App from '../src/App';
+import { hasParentPin, saveParentPin, verifyParentPin } from '../src/parentAccess';
+
+const STORAGE_KEY = 'setareh-family-data-v2';
+const todayKey = () => {
+  const parts = new Intl.DateTimeFormat('fa-IR-u-ca-persian-nu-latn', { year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date());
+  const get = type => parts.find(item => item.type === type).value.padStart(2, '0');
+  return `${get('year')}-${get('month')}-${get('day')}`;
+};
+const fixture = () => ({
+  version: 2, dayKey: todayKey(), pointsToToman: 1000,
+  children: [{ id: 'c', name: 'آوا', birthDate: '1394-01-01', avatar: '👧', color: 'pink', balance: 10 }],
+  tasks: [{ id: 't', title: 'خواندن کتاب', childId: 'c', points: 5, status: 'pending', category: 'خانه', date: 'امروز', dayKey: todayKey() }],
+  routines: [], rewards: [{ id: 'r', title: 'بازی', points: 3, emoji: '🎮', color: 'mint' }], requests: [], activity: [],
+});
+const stored = () => JSON.parse(localStorage.getItem(STORAGE_KEY));
+
+beforeEach(() => {
+  localStorage.clear();
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe('parent PIN', () => {
+  it('stores only a salted verifier and verifies the PIN', async () => {
+    expect(hasParentPin()).toBe(false);
+    await saveParentPin('123456');
+    expect(hasParentPin()).toBe(true);
+    expect(localStorage.getItem('setareh-parent-pin-v1')).not.toContain('123456');
+    expect(await verifyParentPin('123456')).toBe(true);
+    expect(await verifyParentPin('654321')).toBe(false);
+    await expect(saveParentPin('12')).rejects.toThrow('invalid-pin');
+  });
+});
+
+describe('family flows', () => {
+  it('does not overwrite unreadable saved data', async () => {
+    const badData = '{bad json';
+    localStorage.setItem(STORAGE_KEY, badData);
+    render(<App />);
+    expect(screen.getByRole('heading', { name: 'اطلاعات دستگاه خوانده نشد' })).toBeTruthy();
+    await waitFor(() => expect(localStorage.getItem(STORAGE_KEY)).toBe(badData));
+  });
+
+  it('lets a child submit a task and request a reward without changing balance', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(fixture()));
+    await saveParentPin('1234');
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: /آوا/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'انجام دادم' }));
+    fireEvent.click(screen.getByRole('button', { name: 'درخواست جایزه' }));
+    await waitFor(() => {
+      expect(stored().children[0].balance).toBe(10);
+      expect(stored().tasks[0].submitted).toBe(true);
+      expect(stored().requests[0].status).toBe('pending');
+    });
+    expect(screen.getByRole('button', { name: 'در انتظار' }).disabled).toBe(true);
+  });
+
+  it('approves a child request once and records a reversal without allowing a second reversal', async () => {
+    const data = fixture();
+    data.requests = [{ id: 'req', childId: 'c', rewardId: 'r', title: 'بازی', points: 3, status: 'pending', time: 'امروز' }];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    await saveParentPin('1234');
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '۱۲۳۴' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    await screen.findByRole('navigation', { name: 'منوی اصلی' });
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'منوی اصلی' })).getByRole('button', { name: 'جایزه‌ها' }));
+    await screen.findByText('درخواست‌های جایزه');
+    const section = screen.getByText('درخواست‌های جایزه').closest('section');
+    fireEvent.click(within(section).getByRole('button', { name: 'تأیید' }));
+    await waitFor(() => expect(stored().children[0].balance).toBe(7));
+    expect(stored().requests[0].status).toBe('approved');
+    expect(stored().activity[0].delta).toBe(-3);
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'منوی اصلی' })).getByRole('button', { name: 'گزارش' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'بازگردانی' })[0]);
+    await waitFor(() => expect(stored().children[0].balance).toBe(10));
+    expect(stored().requests[0].status).toBe('reversed');
+    expect(stored().activity[0].action).toBe('undo');
+    expect(screen.queryByRole('button', { name: 'بازگردانی' })).toBeNull();
+  });
+});
+
+describe('transaction safeguards', () => {
+  async function enterParent(data) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    await saveParentPin('1234');
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    return screen.findByRole('navigation', { name: 'منوی اصلی' });
+  }
+
+  it('approves a task once and reverses it into a pending task', async () => {
+    const nav = await enterParent(fixture());
+    fireEvent.click(within(nav).getByRole('button', { name: /کارها/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'تأیید' }));
+    await waitFor(() => expect(stored().children[0].balance).toBe(15));
+    expect(stored().tasks[0].status).toBe('done');
+    expect(stored().activity[0].delta).toBe(5);
+    fireEvent.click(within(nav).getByRole('button', { name: 'گزارش' }));
+    fireEvent.click(screen.getByRole('button', { name: 'بازگردانی' }));
+    await waitFor(() => expect(stored().children[0].balance).toBe(10));
+    expect(stored().tasks[0].status).toBe('pending');
+    expect(stored().activity[0].delta).toBe(-5);
+  });
+
+  it('records cashout as pending, then paid and not reversible', async () => {
+    const nav = await enterParent(fixture());
+    fireEvent.click(within(nav).getByRole('button', { name: 'جایزه‌ها' }));
+    fireEvent.click(screen.getByRole('button', { name: 'تبدیل ستاره به پول نقد' }));
+    fireEvent.change(screen.getByLabelText(/تعداد ستاره برای تبدیل/), { target: { value: '4' } });
+    fireEvent.click(screen.getByRole('button', { name: /ثبت تبدیل/ }));
+    await waitFor(() => expect(stored().children[0].balance).toBe(6));
+    expect(stored().activity[0]).toMatchObject({ delta: -4, money: 4000, paymentStatus: 'pending' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'گزارش' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت پرداخت' }));
+    await waitFor(() => expect(stored().activity[0].paymentStatus).toBe('paid'));
+    expect(screen.queryByRole('button', { name: 'بازگردانی' })).toBeNull();
+  });
+});
+
+describe('history preservation', () => {
+  it('retains completed tasks and ledger records when a child is removed', async () => {
+    const data = fixture();
+    data.tasks.push({ ...data.tasks[0], id: 'done', title: 'کار قدیمی', status: 'done' });
+    data.activity = [{ id: 'entry', text: 'کار قدیمی', detail: 'آوا ستاره گرفت', time: 'امروز', kind: 'earn', childId: 'c', taskId: 'done', action: 'task-earn', points: 5, delta: 5, dayKey: todayKey() }];
+    data.requests = [{ id: 'req', childId: 'c', rewardId: 'r', title: 'بازی', points: 3, status: 'pending', time: 'امروز' }];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    await saveParentPin('1234');
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    const nav = await screen.findByRole('navigation', { name: 'منوی اصلی' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'فرزندان' }));
+    fireEvent.click(screen.getByRole('button', { name: 'حذف فرزند' }));
+    await waitFor(() => expect(stored().children).toHaveLength(0));
+    expect(stored().tasks.map(task => task.id)).toEqual(['done']);
+    expect(stored().activity[0]).toMatchObject({ id: 'entry', childId: 'c', taskId: 'done' });
+    expect(stored().requests[0].status).toBe('declined');
+  });
+  it('rejects approval when a balance would exceed safe integer range', async () => {
+    const data = fixture();
+    data.children[0].balance = Number.MAX_SAFE_INTEGER;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    await saveParentPin('1234');
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    const nav = await screen.findByRole('navigation', { name: 'منوی اصلی' });
+    fireEvent.click(within(nav).getByRole('button', { name: /کارها/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'تأیید' }));
+    expect(screen.getByText('موجودی ستاره از محدودهٔ مجاز بیشتر می‌شود.')).toBeTruthy();
+    expect(stored().tasks[0].status).toBe('pending');
+    expect(stored().children[0].balance).toBe(Number.MAX_SAFE_INTEGER);
+  });
+});
+
+describe('weekly routines', () => {
+  it('creates only due active tasks for today without duplicating existing tasks', async () => {
+    const data = fixture();
+    const weekday = (new Date().getDay() + 1) % 7;
+    const nextDay = (weekday + 1) % 7;
+    const base = { title: 'برنامه', childId: 'c', points: 2, category: 'خانه', active: true };
+    data.dayKey = '1400-01-01';
+    data.routines = [
+      { ...base, id: 'due', days: [weekday] },
+      { ...base, id: 'existing', days: [weekday] },
+      { ...base, id: 'other', days: [nextDay] },
+      { ...base, id: 'inactive', days: [weekday], active: false },
+      { ...base, id: 'legacy' },
+    ];
+    data.tasks.push({ ...data.tasks[0], id: 'existing-task', routineId: 'existing' });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    render(<App />);
+    await waitFor(() => expect(stored().dayKey).toBe(todayKey()));
+    expect(stored().tasks.filter(task => task.routineId === 'due')).toHaveLength(1);
+    expect(stored().tasks.filter(task => task.routineId === 'existing')).toHaveLength(1);
+    expect(stored().tasks.filter(task => task.routineId === 'legacy')).toHaveLength(1);
+    expect(stored().tasks.filter(task => task.routineId === 'other' || task.routineId === 'inactive')).toHaveLength(0);
+  });
+});

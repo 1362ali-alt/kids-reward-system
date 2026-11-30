@@ -9,6 +9,9 @@ type Props = {
   status: CloudStatus;
   user: User | null;
   message: string;
+  canUseCloudData: boolean;
+  cloudWritePending: boolean;
+  onUseCloudData: () => void;
   onSaveConfig: (config: FamilyFirebaseConfig) => void;
   onRegister: (email: string, password: string) => Promise<void>;
   onLogin: (email: string, password: string) => Promise<void>;
@@ -21,7 +24,7 @@ const EMPTY_CONFIG = `{
   "appId": "شناسه-برنامه"
 }`;
 
-export default function CloudSettings({ config, status, user, message, onSaveConfig, onRegister, onLogin, onLogout }: Props) {
+export default function CloudSettings({ config, status, user, message, canUseCloudData, cloudWritePending, onUseCloudData, onSaveConfig, onRegister, onLogin, onLogout }: Props) {
   const [configText, setConfigText] = useState(config ? JSON.stringify(config, null, 2) : EMPTY_CONFIG);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -45,10 +48,11 @@ export default function CloudSettings({ config, status, user, message, onSaveCon
     unconfigured: 'اتصال ابری هنوز راه‌اندازی نشده',
     'signed-out': 'تنظیمات ذخیره شد؛ برای اتصال وارد حساب خانواده شوید',
     connecting: 'در حال اتصال و دریافت اطلاعات خانواده…',
-    online: 'متصل و همگام؛ تغییرات گوشی‌ها خودکار می‌رسند',
+    online: 'متصل به حساب ابری',
     error: 'اتصال برقرار نشد؛ اطلاعات این گوشی همچنان ذخیره است',
   };
   return <section className="panel cloud-card">
+    <p className="cloud-error" role="note">هشدار: همگام‌سازی هنوز برای تغییرات آفلاین یا هم‌زمان چند گوشی ایمن‌سازی و آزموده نشده است؛ ممکن است تغییرات رونویسی شوند. پیش از اتصال از اطلاعات پشتیبان بگیرید و هم‌زمان فقط از یک دستگاه استفاده کنید.</p>
     <div className="cloud-card-heading"><div className={`cloud-icon ${status}`}>
       {status === 'online' ? <CheckCircle2 size={23}/> : status === 'connecting' ? <LoaderCircle className="spin" size={23}/> : status === 'error' ? <CloudOff size={23}/> : <Cloud size={23}/>}
     </div><div className="cloud-heading-text"><h3>همگام‌سازی بین گوشی‌ها</h3><p>{statusText[status]}</p></div>{user && <span className="cloud-email">{user.email}</span>}</div>
@@ -58,6 +62,7 @@ export default function CloudSettings({ config, status, user, message, onSaveCon
       {config && <form className="cloud-login-form" onSubmit={event => { event.preventDefault(); void submit('login'); }}><div className="cloud-form-title"><UserPlus size={19}/><b>مرحله‌ی ۲ — حساب مشترک خانواده</b></div><label>ایمیل خانواده<input type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" placeholder="name@example.com" required/></label><label>رمز عبور<input type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" minLength={6} placeholder="حداقل ۶ نویسه" required/></label><div className="cloud-auth-actions"><button className="primary-btn" type="button" disabled={busy || password.length < 6} onClick={() => void submit('register')}><UserPlus size={18}/>{busy ? 'در حال انجام…' : 'ساخت حساب خانواده'}</button><button className="soft-btn" type="submit" disabled={busy}><LogIn size={18}/>ورود به حساب</button></div><p className="cloud-auth-help">روی گوشی اول «ساخت حساب خانواده» را بزنید؛ روی گوشی‌های دیگر با همان ایمیل و رمز «ورود به حساب» را انتخاب کنید.</p></form>}
     </>}
     {(message || localError) && <p className="cloud-error" role="alert">{localError || message}</p>}
-    {status === 'error' && message && <button className="soft-btn cloud-retry" onClick={() => window.location.reload()}>تلاش دوباره</button>}
+    {canUseCloudData && <button className="soft-btn cloud-retry" disabled={cloudWritePending} onClick={onUseCloudData}>{cloudWritePending ? 'در انتظار پایان نوشتن ابری…' : 'استفاده از نسخهٔ ابری در این دستگاه'}</button>}
+    {status === 'error' && message && <button className="soft-btn cloud-retry" onClick={() => { if (window.confirm('پیش از ادامه از اطلاعات این دستگاه پشتیبان بگیرید. اتصال دوباره ممکن است اطلاعات محلی را با نسخهٔ ابری جایگزین کند. ادامه می‌دهید؟')) window.location.reload(); }}>تلاش دوباره</button>}
   </section>;
 }

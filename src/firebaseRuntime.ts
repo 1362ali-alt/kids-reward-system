@@ -6,10 +6,11 @@ import {
 } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import {
-  doc, getFirestore, initializeFirestore, onSnapshot, persistentLocalCache, serverTimestamp, setDoc,
+  doc, getFirestore, initializeFirestore, onSnapshot, persistentLocalCache, runTransaction, serverTimestamp,
 } from 'firebase/firestore';
 import type { Firestore } from 'firebase/firestore';
 import type { FamilyDocument, FamilyFirebaseConfig } from './cloud';
+import { canonicalJson } from './jsonEquality';
 
 const firestoreInstances = new Map<string, Firestore>();
 function getServices(config: FamilyFirebaseConfig) {
@@ -41,27 +42,55 @@ export async function logoutFamilyAccount(config: FamilyFirebaseConfig) {
   await signOut(getServices(config).auth);
 }
 
-export function watchFamilyData(config: FamilyFirebaseConfig, userId: string, initialData: FamilyDocument, onData: (data: FamilyDocument) => void, onReady: () => void, onError: (error: unknown) => void) {
+export function watchFamilyData(config: FamilyFirebaseConfig, userId: string, initialData: FamilyDocument, onData: (data: FamilyDocument) => boolean, onReady: () => void, onError: (error: unknown) => void) {
   const { db } = getServices(config);
   const reference = doc(db, 'families', userId);
-  return onSnapshot(reference, snapshot => {
-    if (!snapshot.exists()) {
-      void setDoc(reference, { appData: initialData, updatedAt: serverTimestamp() })
-        .then(onReady)
-        .catch(onError);
-      return;
-    }
-    const cloudData = snapshot.data().appData;
+  let cancelled = false;
+  let creating = false;
+  let seenExisting = false;
+  const deliver = (cloudData: unknown) => {
+    if (cancelled) return;
     if (!cloudData || typeof cloudData !== 'object' || Array.isArray(cloudData)) {
       onError(new Error('invalid-cloud-data'));
       return;
     }
-    onData(cloudData as FamilyDocument);
-    onReady();
-  }, onError);
+    if (onData(cloudData as FamilyDocument)) onReady();
+  };
+  const unsubscribe = onSnapshot(reference, snapshot => {
+    if (cancelled) return;
+    if (!snapshot.exists()) {
+      if (creating) return;
+      creating = true;
+      // A cached "missing" snapshot is not proof the server has no document.
+      // The transaction rechecks on the server so two devices cannot overwrite
+      // each other's existing family during first-time initialization.
+      void runTransaction(db, async transaction => {
+        const existing = await transaction.get(reference);
+        if (existing.exists()) return { created: false, cloudData: existing.data().appData };
+        transaction.set(reference, { appData: initialData, updatedAt: serverTimestamp() });
+        return { created: true, cloudData: initialData };
+      }).then(result => {
+        if (!cancelled && !seenExisting) {
+          if (result.created) onReady();
+          else deliver(result.cloudData);
+        }
+      }).catch(error => { if (!cancelled) onError(error); }).finally(() => { creating = false; });
+      return;
+    }
+    seenExisting = true;
+    deliver(snapshot.data().appData);
+  }, error => { if (!cancelled) onError(error); });
+  return () => { cancelled = true; unsubscribe(); };
 }
 
-export async function writeFamilyData(config: FamilyFirebaseConfig, userId: string, data: FamilyDocument) {
+export async function writeFamilyData(config: FamilyFirebaseConfig, userId: string, data: FamilyDocument, base: FamilyDocument) {
   const { db } = getServices(config);
-  await setDoc(doc(db, 'families', userId), { appData: data, updatedAt: serverTimestamp() });
+  const reference = doc(db, 'families', userId);
+  await runTransaction(db, async transaction => {
+    const existing = await transaction.get(reference);
+    if (!existing.exists() || canonicalJson(existing.data().appData) !== canonicalJson(base)) {
+      throw Object.assign(new Error('cloud-conflict'), { code: 'cloud-conflict' });
+    }
+    transaction.set(reference, { appData: data, updatedAt: serverTimestamp() });
+  });
 }

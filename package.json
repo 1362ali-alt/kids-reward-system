@@ -9,11 +9,13 @@
     "preview": "vite preview --host 0.0.0.0",
     "android:sync": "cap sync android",
     "android:open": "cap open android",
-    "android:build": "cd android && ./gradlew assembleDebug"
+    "android:build": "cd android && ./gradlew assembleDebug",
+    "test": "vitest run"
   },
   "dependencies": {
     "@capacitor/android": "^7.4.3",
     "@capacitor/core": "^7.4.3",
+    "@capacitor/local-notifications": "^7.0.7",
     "firebase": "^11.10.0",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
@@ -21,11 +23,14 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^7.4.3",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^26.1.0",
     "typescript": "~5.7.2",
-    "vite": "^6.0.7"
+    "vite": "^6.0.7",
+    "vitest": "^5.1.1"
   },
   "overrides": {
     "@grpc/grpc-js": "^1.14.7"

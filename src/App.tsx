@@ -4,26 +4,36 @@ import type { CloudStatus, FamilyDocument, FamilyFirebaseConfig } from './cloud'
 import { createFamilyAccount, friendlyFirebaseError, loginFamilyAccount, logoutFamilyAccount, parseFirebaseConfig, readFirebaseConfig, storeFirebaseConfig, watchAuth, watchFamilyData, writeFamilyData } from './cloud';
 import CloudSettings from './CloudSettings';
 import CashoutForm from './CashoutForm';
+import AccessGate from './AccessGate';
+import { hasParentPin } from './parentAccess';
+import { configureDailyReminder } from './reminders';
+import { sameSerializedJson } from './jsonEquality';
+import { saturdayFirstWeekday } from './weekdays';
 import type { FormEvent, ReactNode } from 'react';
 import {
   Activity, Bell, CalendarDays, Check, CheckCircle2, ChevronLeft, CircleHelp, Cloud, CloudOff,
-  Coins, Download, Dumbbell, FileText, Gift, Heart, House, Languages, Menu,
+  Coins, Download, Dumbbell, FileText, Gift, Heart, House, Languages, LockKeyhole, Menu,
   Pencil, Plus, Search, Settings, ShieldCheck, Sparkles, Star, Target, Trash2,
   Trophy, Users, Wallet, X, BookOpen, BookMarked,
 } from 'lucide-react';
 
 type Child = { id: string; name: string; birthDate: string; avatar: string; color: string; balance: number; photo?: string; interests?: string; note?: string };
 type TaskStatus = 'pending' | 'done';
-type Task = { id: string; title: string; childId: string; points: number; status: TaskStatus; category: string; date: string; dayKey: string; routineId?: string };
-type Routine = { id: string; title: string; childId: string; points: number; category: string; active: boolean };
+type Task = { id: string; title: string; childId: string; points: number; status: TaskStatus; category: string; date: string; dayKey: string; routineId?: string; submitted?: boolean };
+type RewardRequest = { id: string; childId: string; rewardId: string; title: string; points: number; status: 'pending' | 'approved' | 'declined' | 'reversed'; time: string };
+type Routine = { id: string; title: string; childId: string; points: number; category: string; active: boolean; days?: number[] };
 type Reward = { id: string; title: string; points: number; emoji: string; color: string };
-type ActivityItem = { id: string; text: string; detail: string; time: string; kind: 'earn' | 'spend' | 'task'; points?: number; money?: number };
-type AppData = { version: number; children: Child[]; tasks: Task[]; routines: Routine[]; rewards: Reward[]; activity: ActivityItem[]; pointsToToman: number; dayKey: string };
+type ActivityItem = { id: string; text: string; detail: string; time: string; kind: 'earn' | 'spend' | 'task'; points?: number; money?: number; childId?: string; taskId?: string; requestId?: string; action?: 'task-earn' | 'reward-spend' | 'cashout' | 'adjustment' | 'task-submit' | 'undo'; delta?: number; reversedBy?: string; reversalOf?: string; paymentStatus?: 'pending' | 'paid'; dayKey?: string };
+type AppData = { version: number; children: Child[]; tasks: Task[]; routines: Routine[]; rewards: Reward[]; requests?: RewardRequest[]; activity: ActivityItem[]; pointsToToman: number; dayKey: string };
 type Tab = 'خانه' | 'فرزندان' | 'کارها' | 'جایزه‌ها' | 'گزارش' | 'تنظیمات';
-type ModalType = 'child' | 'task' | 'routine' | 'reward' | null;
+type ModalType = 'child' | 'task' | 'routine' | 'reward' | 'adjustment' | null;
 
 const STORAGE_KEY = 'setareh-family-data-v2';
+const REMINDER_KEY = 'setareh-daily-reminder-v1';
 const MONTHS = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
+const WEEKDAYS = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
+const jalaliWeekday = () => saturdayFirstWeekday(new Date());
+const routineScheduleLabel = (days?: number[]) => !days || days.length === 7 ? 'هر روز' : days.map(day => WEEKDAYS[day]).filter(Boolean).join('، ');
 const SEED_CHILDREN: Child[] = [
   { id: 'child-mh', name: 'محمد حسین', birthDate: '1394-01-26', avatar: '👦🏻', color: 'blue', balance: 0 },
   { id: 'child-mm', name: 'محمد مهدی', birthDate: '1396-12-02', avatar: '🧒🏻', color: 'green', balance: 0 },
@@ -36,6 +46,10 @@ const DEFAULT_REWARDS: Reward[] = [
 ];
 const uid = () => Math.random().toString(36).slice(2, 10);
 const toFa = (n: number) => new Intl.NumberFormat('fa-IR').format(n);
+const readReminderPreferences = () => {
+  try { const value = JSON.parse(localStorage.getItem(REMINDER_KEY) ?? 'null'); return { enabled: value?.enabled === true, time: typeof value?.time === 'string' ? value.time : '19:00' }; }
+  catch { return { enabled: false, time: '19:00' }; }
+};
 const digitsToLatin = (value: string) => value.replace(/[۰-۹٠-٩]/g, d => String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(d) % 10));
 const jalaliToday = () => {
   const parts = new Intl.DateTimeFormat('fa-IR-u-ca-persian-nu-latn', { year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date());
@@ -43,6 +57,11 @@ const jalaliToday = () => {
   return { year: value('year'), month: value('month'), day: value('day') };
 };
 const todayKey = () => { const { year, month, day } = jalaliToday(); return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`; };
+const jalaliKeyForDate = (date: Date) => {
+  const parts = new Intl.DateTimeFormat('fa-IR-u-ca-persian-nu-latn', { year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(date);
+  const part = (type: string) => Number(parts.find(item => item.type === type)?.value ?? 0);
+  return `${part('year')}-${String(part('month')).padStart(2, '0')}-${String(part('day')).padStart(2, '0')}`;
+};
 const isValidJalaliDate = (value: string) => {
   const match = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (!match) return false;
@@ -119,20 +138,21 @@ const routineTask = (routine: Routine, day: string): Task => ({
 });
 const rolloverTasks = (tasks: Task[], routines: Routine[], day: string) => {
   const alreadyCreated = new Set(tasks.filter(task => task.dayKey === day && task.routineId).map(task => task.routineId));
-  const todaysRoutines = routines.filter(routine => routine.active && !alreadyCreated.has(routine.id));
+  const todaysRoutines = routines.filter(routine => routine.active && (!routine.days || routine.days.includes(jalaliWeekday())) && !alreadyCreated.has(routine.id));
   return [...todaysRoutines.map(routine => routineTask(routine, day)), ...tasks];
 };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const validAppData = (value: unknown): value is AppData => {
-  if (!isRecord(value) || value.version !== 2 || !Array.isArray(value.children) || !Array.isArray(value.tasks) || !Array.isArray(value.routines) || !Array.isArray(value.rewards) || !Array.isArray(value.activity)) return false;
+  if (!isRecord(value) || value.version !== 2 || !Array.isArray(value.children) || !Array.isArray(value.tasks) || !Array.isArray(value.routines) || !Array.isArray(value.rewards) || !Array.isArray(value.activity) || (value.requests !== undefined && !Array.isArray(value.requests))) return false;
   if (typeof value.pointsToToman !== 'number' || !Number.isSafeInteger(value.pointsToToman) || value.pointsToToman < 1) return false;
   const validIdName = (item: unknown) => isRecord(item) && typeof item.id === 'string' && typeof item.title === 'string';
   const safeInteger = (input: unknown) => typeof input === 'number' && Number.isSafeInteger(input);
   return value.children.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.birthDate === 'string' && typeof item.avatar === 'string' && typeof item.color === 'string' && safeInteger(item.balance) && Number(item.balance) >= 0 && (item.photo === undefined || (typeof item.photo === 'string' && item.photo.startsWith('data:image/jpeg;base64,') && item.photo.length <= 260_000)) && (item.interests === undefined || (typeof item.interests === 'string' && item.interests.length <= 80)) && (item.note === undefined || (typeof item.note === 'string' && item.note.length <= 240)))
-    && value.tasks.every(item => validIdName(item) && typeof item.childId === 'string' && safeInteger(item.points) && Number(item.points) > 0 && (item.status === 'pending' || item.status === 'done') && typeof item.category === 'string' && typeof item.date === 'string' && typeof item.dayKey === 'string')
-    && value.routines.every(item => validIdName(item) && typeof item.childId === 'string' && safeInteger(item.points) && Number(item.points) > 0 && typeof item.category === 'string' && typeof item.active === 'boolean')
+    && value.tasks.every(item => validIdName(item) && typeof item.childId === 'string' && safeInteger(item.points) && Number(item.points) > 0 && (item.status === 'pending' || item.status === 'done') && typeof item.category === 'string' && typeof item.date === 'string' && typeof item.dayKey === 'string' && (item.submitted === undefined || typeof item.submitted === 'boolean'))
+    && value.routines.every(item => validIdName(item) && typeof item.childId === 'string' && safeInteger(item.points) && Number(item.points) > 0 && typeof item.category === 'string' && typeof item.active === 'boolean' && (item.days === undefined || (Array.isArray(item.days) && item.days.length > 0 && item.days.every((day: unknown) => safeInteger(day) && Number(day) >= 0 && Number(day) <= 6))))
     && value.rewards.every(item => validIdName(item) && safeInteger(item.points) && Number(item.points) > 0 && typeof item.emoji === 'string' && typeof item.color === 'string')
-    && value.activity.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.text === 'string' && typeof item.detail === 'string' && typeof item.time === 'string' && ['earn', 'spend', 'task'].includes(String(item.kind)) && (item.points === undefined || (safeInteger(item.points) && Number(item.points) >= 0)) && (item.money === undefined || (safeInteger(item.money) && Number(item.money) >= 0)));
+    && (value.requests === undefined || value.requests.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.childId === 'string' && typeof item.rewardId === 'string' && typeof item.title === 'string' && safeInteger(item.points) && Number(item.points) > 0 && ['pending', 'approved', 'declined', 'reversed'].includes(String(item.status)) && typeof item.time === 'string'))
+    && value.activity.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.text === 'string' && typeof item.detail === 'string' && typeof item.time === 'string' && ['earn', 'spend', 'task'].includes(String(item.kind)) && (item.points === undefined || (safeInteger(item.points) && Number(item.points) >= 0)) && (item.money === undefined || (safeInteger(item.money) && Number(item.money) >= 0)) && (item.delta === undefined || safeInteger(item.delta)) && (item.childId === undefined || typeof item.childId === 'string') && (item.taskId === undefined || typeof item.taskId === 'string') && (item.requestId === undefined || typeof item.requestId === 'string') && (item.reversedBy === undefined || typeof item.reversedBy === 'string') && (item.reversalOf === undefined || typeof item.reversalOf === 'string') && (item.paymentStatus === undefined || item.paymentStatus === 'pending' || item.paymentStatus === 'paid') && (item.action === undefined || ['task-earn', 'reward-spend', 'cashout', 'adjustment', 'task-submit', 'undo'].includes(String(item.action))) && (item.dayKey === undefined || typeof item.dayKey === 'string'));
 };
 const freshData = (): AppData => {
   const children = SEED_CHILDREN.map(child => ({ ...child }));
@@ -144,48 +164,47 @@ const freshData = (): AppData => {
     routines,
     tasks: routines.map(routine => routineTask(routine, day)),
     rewards: DEFAULT_REWARDS.map(reward => ({ ...reward })),
+    requests: [],
     activity: [],
     pointsToToman: 1000,
     dayKey: day,
   };
 };
 function loadData(): AppData {
-  const defaults = freshData();
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults;
-    const saved = JSON.parse(raw) as Partial<AppData>;
-    if (saved.version !== 2 || !Array.isArray(saved.children) || !saved.children.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.birthDate === 'string' && typeof item.avatar === 'string' && typeof item.color === 'string' && Number.isSafeInteger(item.balance) && Number(item.balance) >= 0)) return defaults;
-    const children = saved.children;
-    const routines = Array.isArray(saved.routines) && saved.routines.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.title === 'string' && typeof item.childId === 'string' && Number.isSafeInteger(item.points) && Number(item.points) > 0 && typeof item.category === 'string' && typeof item.active === 'boolean') ? saved.routines as Routine[] : createRoutineDefaults(children);
-    let tasks = Array.isArray(saved.tasks) && saved.tasks.every(item => isRecord(item) && typeof item.id === 'string' && typeof item.title === 'string' && typeof item.childId === 'string' && Number.isSafeInteger(item.points) && Number(item.points) > 0 && (item.status === 'pending' || item.status === 'done') && typeof item.category === 'string' && typeof item.date === 'string' && typeof item.dayKey === 'string') ? saved.tasks as Task[] : [];
-    const day = todayKey();
-    if (saved.dayKey !== day) tasks = rolloverTasks(tasks, routines, day);
-    const restored = {
-      ...defaults,
-      ...saved,
-      children,
-      routines,
-      tasks,
-      rewards: Array.isArray(saved.rewards) ? saved.rewards : defaults.rewards,
-      activity: Array.isArray(saved.activity) ? saved.activity : [],
-      pointsToToman: Number(saved.pointsToToman) > 0 ? Number(saved.pointsToToman) : 1000,
-      dayKey: day,
-    } as AppData;
-    return validAppData(restored) ? restored : defaults;
-  } catch {
-    return defaults;
-  }
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw === null) return freshData();
+  const saved: unknown = JSON.parse(raw);
+  if (!validAppData(saved)) throw new Error('invalid-local-data');
+  const day = todayKey();
+  return {
+    ...saved,
+    requests: saved.requests ?? [],
+    tasks: saved.dayKey === day ? saved.tasks : rolloverTasks(saved.tasks, saved.routines, day),
+    dayKey: day,
+  };
 }
 
 function App() {
-  const [data, setData] = useState<AppData>(loadData);
+  const [initial] = useState(() => { try { return { data: loadData(), error: false }; } catch { return { data: freshData(), error: true }; } });
+  const [data, setData] = useState<AppData>(initial.data);
   const [firebaseConfig, setFirebaseConfig] = useState<FamilyFirebaseConfig | null>(readFirebaseConfig);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>(readFirebaseConfig() ? 'signed-out' : 'unconfigured');
   const [cloudMessage, setCloudMessage] = useState('');
   const [cloudReady, setCloudReady] = useState(false);
   const lastCloudState = useRef('');
+  const cloudConflict = useRef(false);
+  const cloudEpoch = useRef(0);
+  const pendingCloudData = useRef<AppData | null>(null);
+  const [canUseCloudData, setCanUseCloudData] = useState(false);
+  const [cloudWritePending, setCloudWritePending] = useState(false);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const [accessMode, setAccessMode] = useState<'setup' | 'locked' | 'parent' | 'kid'>(() => hasParentPin() ? 'locked' : 'setup');
+  const [activeKidId, setActiveKidId] = useState('');
+  const [reminderPreferences, setReminderPreferences] = useState(readReminderPreferences);
+  const [reminderMessage, setReminderMessage] = useState('');
+  const [reminderBusy, setReminderBusy] = useState(false);
   const [tab, setTab] = useState<Tab>('خانه');
   const [modal, setModal] = useState<ModalType>(null);
   const [cashoutOpen, setCashoutOpen] = useState(false);
@@ -195,11 +214,24 @@ function App() {
   const [showTaskHistory, setShowTaskHistory] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [query, setQuery] = useState('');
+  const [reportRange, setReportRange] = useState<'week' | 'month'>('week');
   useEffect(() => {
+    if (accessMode !== 'parent') return;
+    let timer = window.setTimeout(() => setAccessMode('locked'), 5 * 60_000);
+    const resetTimer = () => { window.clearTimeout(timer); timer = window.setTimeout(() => setAccessMode('locked'), 5 * 60_000); };
+    const onVisibility = () => { if (document.hidden) setAccessMode('locked'); };
+    window.addEventListener('pointerdown', resetTimer);
+    window.addEventListener('keydown', resetTimer);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { window.clearTimeout(timer); window.removeEventListener('pointerdown', resetTimer); window.removeEventListener('keydown', resetTimer); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [accessMode]);
+  useEffect(() => {
+    if (initial.error) return;
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
     catch { setToast('ذخیره‌سازی دستگاه انجام نشد؛ فضای خالی دستگاه را بررسی و از اطلاعات پشتیبان بگیرید.'); }
   }, [data]);
   useEffect(() => {
+    if (initial.error) return;
     if (!firebaseConfig) { setCloudUser(null); setCloudStatus('unconfigured'); setCloudReady(false); return; }
     setCloudStatus('connecting');
     return watchAuth(firebaseConfig, user => {
@@ -207,41 +239,78 @@ function App() {
       setCloudReady(false);
       setCloudStatus(user ? 'connecting' : 'signed-out');
       lastCloudState.current = '';
+      cloudEpoch.current += 1;
+      cloudConflict.current = false;
+      pendingCloudData.current = null;
+      setCanUseCloudData(false);
     }, error => { setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error)); });
   }, [firebaseConfig]);
   useEffect(() => {
-    if (!firebaseConfig || !cloudUser) return;
+    if (initial.error || !firebaseConfig || !cloudUser) return;
     setCloudReady(false);
     setCloudStatus('connecting');
     lastCloudState.current = JSON.stringify(data);
+    let firstSnapshot = true;
     const unsubscribe = watchFamilyData(firebaseConfig, cloudUser.uid, data as unknown as FamilyDocument, remote => {
       let incoming = remote as AppData;
       if (!validAppData(incoming)) {
-        setCloudStatus('error'); setCloudMessage('ساختار اطلاعات حساب ابری با این نسخه سازگار نیست.'); return;
+        setCloudStatus('error'); setCloudMessage('ساختار اطلاعات حساب ابری با این نسخه سازگار نیست.'); return false;
       }
       const remoteSerialized = JSON.stringify(incoming);
+      pendingCloudData.current = incoming;
+      const currentSerialized = JSON.stringify(dataRef.current);
+      const isFirstSnapshot = firstSnapshot;
+      firstSnapshot = false;
+      if (cloudConflict.current) { setCanUseCloudData(true); return false; }
+      if (sameSerializedJson(remoteSerialized, lastCloudState.current) && !isFirstSnapshot) return true;
+      if ((isFirstSnapshot && !sameSerializedJson(currentSerialized, remoteSerialized))
+        || (!isFirstSnapshot && !sameSerializedJson(currentSerialized, lastCloudState.current) && !sameSerializedJson(currentSerialized, remoteSerialized))) {
+        cloudEpoch.current += 1;
+        cloudConflict.current = true;
+        setCanUseCloudData(true);
+        setCloudReady(false);
+        setCloudStatus('error');
+        setCloudMessage('نسخهٔ این دستگاه با نسخهٔ ابری متفاوت است. همگام‌سازی متوقف شد؛ ابتدا از اطلاعات این دستگاه پشتیبان بگیرید.');
+        return false;
+      }
+      incoming = { ...incoming, requests: incoming.requests ?? [] };
       const day = todayKey();
       if (incoming.dayKey !== day) incoming = { ...incoming, dayKey: day, tasks: rolloverTasks(incoming.tasks, incoming.routines, day) };
       const serialized = JSON.stringify(incoming);
       lastCloudState.current = remoteSerialized;
+      pendingCloudData.current = null;
+      setCanUseCloudData(false);
       setData(current => JSON.stringify(current) === serialized ? current : incoming);
       setCloudMessage('');
-    }, () => { setCloudReady(true); setCloudStatus('online'); }, error => {
+      return true;
+    }, () => { if (!cloudConflict.current) { setCloudReady(true); setCloudStatus('online'); } }, error => {
       setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error));
     });
     return () => unsubscribe();
   }, [firebaseConfig, cloudUser]);
   useEffect(() => {
-    if (!firebaseConfig || !cloudUser || !cloudReady || cloudStatus !== 'online') return;
+    if (!firebaseConfig || !cloudUser || !cloudReady || cloudStatus !== 'online' || cloudWritePending) return;
     const serialized = JSON.stringify(data);
-    if (serialized === lastCloudState.current) return;
+    if (sameSerializedJson(serialized, lastCloudState.current)) return;
     const timer = window.setTimeout(() => {
-      void writeFamilyData(firebaseConfig, cloudUser.uid, data as unknown as FamilyDocument).then(() => {
-        lastCloudState.current = serialized; setCloudStatus('online'); setCloudMessage('');
-      }).catch(error => { setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error)); });
+      const baseSerialized = lastCloudState.current;
+      if (!baseSerialized || cloudConflict.current) return;
+      const base = JSON.parse(baseSerialized) as FamilyDocument;
+      const epoch = cloudEpoch.current;
+      setCloudWritePending(true);
+      void writeFamilyData(firebaseConfig, cloudUser.uid, data as unknown as FamilyDocument, base).then(() => {
+        if (cloudConflict.current || epoch !== cloudEpoch.current) return;
+        if (sameSerializedJson(lastCloudState.current, baseSerialized)) lastCloudState.current = serialized;
+        setCloudStatus('online'); setCloudMessage('');
+      }).catch(error => {
+        if (epoch !== cloudEpoch.current) return;
+        cloudEpoch.current += 1;
+        cloudConflict.current = true; setCloudReady(false);
+        setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error));
+      }).finally(() => setCloudWritePending(false));
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [data, firebaseConfig, cloudUser, cloudReady, cloudStatus]);
+  }, [data, firebaseConfig, cloudUser, cloudReady, cloudStatus, cloudWritePending]);
   useEffect(() => { if (!toast) return; const id = window.setTimeout(() => setToast(''), 3200); return () => clearTimeout(id); }, [toast]);
   useEffect(() => {
     const refreshDay = () => setData(current => {
@@ -259,6 +328,20 @@ function App() {
   const finished = todayTasks.filter(task => task.status === 'done');
   const totalPoints = data.children.reduce((sum, child) => sum + child.balance, 0);
   const filteredTasks = data.tasks.filter(task => (showTaskHistory || task.dayKey === todayKey()) && (selectedChild === 'all' || task.childId === selectedChild) && task.title.includes(query));
+  const reportPoints = useMemo(() => {
+    const count = reportRange === 'week' ? 7 : 30;
+    const today = new Date(); today.setHours(12, 0, 0, 0);
+    return Array.from({ length: count }, (_, index) => {
+      const date = new Date(today); date.setDate(today.getDate() - (count - index - 1));
+      const dayKey = jalaliKeyForDate(date);
+      const transactions = data.activity.filter(item => item.dayKey === dayKey && item.delta !== undefined);
+      const ledgerEarned = transactions.reduce((sum, item) => sum + Math.max(0, item.delta ?? 0), 0);
+      const spent = transactions.reduce((sum, item) => sum + Math.max(0, -(item.delta ?? 0)), 0);
+      const legacyEarned = data.tasks.filter(task => task.dayKey === dayKey && task.status === 'done' && !data.activity.some(item => item.action === 'task-earn' && item.taskId === task.id)).reduce((sum, task) => sum + task.points, 0);
+      const formatter = new Intl.DateTimeFormat('fa-IR', { day: 'numeric', month: 'short' });
+      return { key: dayKey, label: formatter.format(date), earned: ledgerEarned + legacyEarned, spent, tasks: data.tasks.filter(task => task.dayKey === dayKey && task.status === 'done').length };
+    });
+  }, [data.activity, data.tasks, reportRange]);
   const navItems: { label: Tab; icon: typeof House }[] = [
     { label: 'خانه', icon: House }, { label: 'فرزندان', icon: Users }, { label: 'کارها', icon: CheckCircle2 },
     { label: 'جایزه‌ها', icon: Gift }, { label: 'گزارش', icon: Activity }, { label: 'تنظیمات', icon: Settings },
@@ -270,15 +353,16 @@ function App() {
   const approveTask = (task: Task) => {
     const child = data.children.find(item => item.id === task.childId);
     if (!child || task.status === 'done') return;
+    if (!Number.isSafeInteger(child.balance + task.points)) { setToast('موجودی ستاره از محدودهٔ مجاز بیشتر می‌شود.'); return; }
     setData(current => {
       const currentTask = current.tasks.find(item => item.id === task.id);
       const currentChild = current.children.find(item => item.id === currentTask?.childId);
-      if (!currentTask || currentTask.status === 'done' || !currentChild) return current;
+      if (!currentTask || currentTask.status === 'done' || !currentChild || !Number.isSafeInteger(currentChild.balance + currentTask.points)) return current;
       return {
         ...current,
         children: current.children.map(item => item.id === currentChild.id ? { ...item, balance: item.balance + currentTask.points } : item),
         tasks: current.tasks.map(item => item.id === currentTask.id ? { ...item, status: 'done' } : item),
-        activity: [{ id: uid(), text: currentTask.title, detail: `${currentChild.name} · ${toFa(currentTask.points)} ستاره گرفت`, points: currentTask.points, time: `امروز، ${new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(new Date())}`, kind: 'earn' }, ...current.activity],
+        activity: [{ id: uid(), text: currentTask.title, detail: `${currentChild.name} · ${toFa(currentTask.points)} ستاره گرفت`, points: currentTask.points, delta: currentTask.points, childId: currentChild.id, taskId: currentTask.id, action: 'task-earn', time: `امروز، ${new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(new Date())}`, dayKey: todayKey(), kind: 'earn' }, ...current.activity],
       };
     });
     setToast(`آفرین به ${child.name}! ${toFa(task.points)} ستاره (${toman(task.points, data.pointsToToman)}) به حسابش اضافه شد.`);
@@ -292,22 +376,22 @@ function App() {
       return {
         ...current,
         children: current.children.map(item => item.id === currentChild.id ? { ...item, balance: item.balance - currentReward.points } : item),
-        activity: [{ id: uid(), text: currentReward.title, detail: `${currentChild.name} · ${toFa(currentReward.points)} ستاره خرج کرد`, points: currentReward.points, time: `امروز، ${new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(new Date())}`, kind: 'spend' }, ...current.activity],
+        activity: [{ id: uid(), text: currentReward.title, detail: `${currentChild.name} · ${toFa(currentReward.points)} ستاره خرج کرد`, points: currentReward.points, delta: -currentReward.points, childId: currentChild.id, action: 'reward-spend', time: `امروز، ${new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(new Date())}`, dayKey: todayKey(), kind: 'spend' }, ...current.activity],
       };
     });
     setToast(`جایزه‌ی «${reward.title}» برای ${child.name} ثبت شد.`);
   };
   const cashOutStars = (childId: string, stars: number) => {
     const child = data.children.find(item => item.id === childId);
-    if (!child || !Number.isInteger(stars) || stars < 1 || stars > child.balance) return;
+    if (!child || !Number.isSafeInteger(stars) || stars < 1 || stars > child.balance || !Number.isSafeInteger(stars * data.pointsToToman)) { setToast('تعداد ستاره یا مبلغ تبدیل خارج از محدودهٔ مجاز است.'); return; }
     setData(current => {
       const currentChild = current.children.find(item => item.id === childId);
-      if (!currentChild || !Number.isInteger(stars) || stars < 1 || stars > currentChild.balance) return current;
+      if (!currentChild || !Number.isSafeInteger(stars) || stars < 1 || stars > currentChild.balance || !Number.isSafeInteger(stars * current.pointsToToman)) return current;
       const currentMoney = stars * current.pointsToToman;
       return {
         ...current,
         children: current.children.map(item => item.id === childId ? { ...item, balance: item.balance - stars } : item),
-        activity: [{ id: uid(), text: 'دریافت پاداش نقدی', detail: `${currentChild.name} · ${toFa(stars)} ستاره تبدیل به ${toman(stars, current.pointsToToman)} شد`, points: stars, money: currentMoney, time: `امروز، ${new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(new Date())}`, kind: 'spend' }, ...current.activity],
+        activity: [{ id: uid(), text: 'دریافت پاداش نقدی', detail: `${currentChild.name} · ${toFa(stars)} ستاره تبدیل به ${toman(stars, current.pointsToToman)} شد`, points: stars, money: currentMoney, delta: -stars, childId: childId, action: 'cashout', paymentStatus: 'pending', time: `امروز، ${new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(new Date())}`, dayKey: todayKey(), kind: 'spend' }, ...current.activity],
       };
     });
     setCashoutOpen(false);
@@ -338,9 +422,15 @@ function App() {
     closeModal();
   };
   const removeChild = (child: Child) => {
-    if (!window.confirm(`«${child.name}» و کارهای روزانه‌ی مربوط به او حذف شود؟ ستاره موجودی هم پاک می‌شود.`)) return;
-    setData(current => ({ ...current, children: current.children.filter(item => item.id !== child.id), routines: current.routines.filter(item => item.childId !== child.id), tasks: current.tasks.filter(item => item.childId !== child.id) }));
-    setToast(`${child.name} حذف شد.`);
+    if (!window.confirm(`«${child.name}» حذف شود؟ موجودی، برنامه‌ها و کارهای انجام‌نشده حذف می‌شوند؛ سابقهٔ کارهای تکمیل‌شده و تراکنش‌ها حفظ می‌شود.`)) return;
+    setData(current => ({
+      ...current,
+      children: current.children.filter(item => item.id !== child.id),
+      routines: current.routines.filter(item => item.childId !== child.id),
+      tasks: current.tasks.filter(item => item.childId !== child.id || item.status === 'done'),
+      requests: (current.requests ?? []).map(item => item.childId === child.id && item.status === 'pending' ? { ...item, status: 'declined' as const } : item),
+    }));
+    setToast(`${child.name} حذف شد؛ سابقهٔ کارهای تکمیل‌شده و تراکنش‌ها حفظ شد.`);
   };
   const saveTask = (input: Omit<Task, 'id' | 'status' | 'date' | 'dayKey' | 'routineId'>, id?: string) => {
     if (id) setData(current => ({ ...current, tasks: current.tasks.map(task => task.id === id && task.status === 'pending' ? { ...task, ...input } : task) }));
@@ -355,27 +445,34 @@ function App() {
   };
   const saveRoutine = (input: Omit<Routine, 'id' | 'active'>, id?: string) => {
     if (id) {
-      setData(current => ({
-        ...current,
-        routines: current.routines.map(routine => routine.id === id ? { ...routine, ...input } : routine),
-        tasks: current.tasks.map(task => task.routineId === id && task.status === 'pending' && task.dayKey === todayKey() ? { ...task, ...input } : task),
-      }));
-      setToast('برنامه‌ی روزانه ویرایش شد.');
+      setData(current => {
+        const existing = current.routines.find(routine => routine.id === id);
+        if (!existing) return current;
+        const updated = { ...existing, ...input };
+        const dueToday = updated.active && (!updated.days || updated.days.includes(jalaliWeekday()));
+        let tasks = current.tasks.map(task => task.routineId === id && task.status === 'pending' && task.dayKey === todayKey() && dueToday ? { ...task, ...input } : task);
+        if (!dueToday) tasks = tasks.filter(task => !(task.routineId === id && task.status === 'pending' && task.dayKey === todayKey()));
+        else if (!tasks.some(task => task.routineId === id && task.dayKey === todayKey())) tasks = [routineTask(updated, todayKey()), ...tasks];
+        return { ...current, routines: current.routines.map(routine => routine.id === id ? updated : routine), tasks };
+      });
+      setToast('برنامه‌ی تکرار و روزهای آن ویرایش شد.');
     } else {
       const routine: Routine = { id: uid(), ...input, active: true };
-      setData(current => ({ ...current, routines: [...current.routines, routine], tasks: [routineTask(routine, todayKey()), ...current.tasks] }));
-      setToast('برنامه‌ی روزانه اضافه شد.');
+      const dueToday = !routine.days || routine.days.includes(jalaliWeekday());
+      setData(current => ({ ...current, routines: [...current.routines, routine], tasks: dueToday ? [routineTask(routine, todayKey()), ...current.tasks] : current.tasks }));
+      setToast(dueToday ? 'برنامه‌ی روزانه اضافه شد.' : 'برنامه ذخیره شد و در روزهای انتخاب‌شده اجرا می‌شود.');
     }
     closeModal();
   };
   const toggleRoutine = (routine: Routine) => {
+    const dueToday = !routine.days || routine.days.includes(jalaliWeekday());
     setData(current => {
       const enabled = !routine.active;
       const hasTodayTask = current.tasks.some(task => task.routineId === routine.id && task.dayKey === todayKey());
-      const tasks = enabled && !hasTodayTask ? [routineTask({ ...routine, active: true }, todayKey()), ...current.tasks] : current.tasks;
+      const tasks = enabled && dueToday && !hasTodayTask ? [routineTask({ ...routine, active: true }, todayKey()), ...current.tasks] : current.tasks;
       return { ...current, routines: current.routines.map(item => item.id === routine.id ? { ...item, active: enabled } : item), tasks };
     });
-    setToast(routine.active ? 'این برنامه از فردا متوقف می‌شود.' : 'برنامه فعال شد و کار امروز هم اضافه شد.');
+    setToast(routine.active ? 'این برنامه از فردا متوقف می‌شود.' : dueToday ? 'برنامه فعال شد و کار امروز هم اضافه شد.' : 'برنامه فعال شد و در روزهای انتخاب‌شده اجرا می‌شود.');
   };
   const removeRoutine = (routine: Routine) => {
     if (!window.confirm(`برنامه‌ی تکرارشونده‌ی «${routine.title}» حذف شود؟ سابقه‌ی کارهای ثبت‌شده حفظ می‌شود.`)) return;
@@ -391,6 +488,94 @@ function App() {
     if (!window.confirm(`جایزه‌ی «${reward.title}» حذف شود؟`)) return;
     setData(current => ({ ...current, rewards: current.rewards.filter(item => item.id !== reward.id) }));
     setToast('جایزه حذف شد.');
+  };
+  const submitTaskForApproval = (taskId: string, childId: string) => {
+    setData(current => {
+      const task = current.tasks.find(item => item.id === taskId && item.childId === childId && item.status === 'pending' && !item.submitted);
+      if (!task) return current;
+      const childName = current.children.find(child => child.id === childId)?.name ?? '';
+      return { ...current, tasks: current.tasks.map(item => item.id === taskId ? { ...item, submitted: true } : item), activity: [{ id: uid(), text: `درخواست تأیید: ${task.title}`, detail: `${childName} کار را برای بررسی والد فرستاد`, childId, taskId: task.id, action: 'task-submit', time: todayLabel(), dayKey: todayKey(), kind: 'task' }, ...current.activity] };
+    });
+    setToast('درخواست برای والد فرستاده شد؛ پس از تأیید، ستاره‌ها اضافه می‌شوند.');
+  };
+  const requestReward = (reward: Reward, childId: string) => {
+    const request: RewardRequest = { id: uid(), childId, rewardId: reward.id, title: reward.title, points: reward.points, status: 'pending', time: todayLabel() };
+    setData(current => {
+      const child = current.children.find(item => item.id === childId);
+      const currentReward = current.rewards.find(item => item.id === reward.id);
+      if (!child || !currentReward || child.balance < currentReward.points || current.requests?.some(item => item.childId === childId && item.rewardId === reward.id && item.status === 'pending')) return current;
+      return { ...current, requests: [{ ...request, title: currentReward.title, points: currentReward.points }, ...(current.requests ?? [])] };
+    });
+    setToast('درخواست جایزه برای والد فرستاده شد.');
+  };
+  const approveRewardRequest = (requestId: string) => {
+    const request = data.requests?.find(item => item.id === requestId && item.status === 'pending');
+    const child = data.children.find(item => item.id === request?.childId);
+    if (!request || !child || child.balance < request.points) { setToast('موجودی ستاره برای تأیید این درخواست کافی نیست.'); return; }
+    setData(current => {
+      const currentRequest = current.requests?.find(item => item.id === requestId && item.status === 'pending');
+      const currentChild = current.children.find(item => item.id === currentRequest?.childId);
+      if (!currentRequest || !currentChild || currentChild.balance < currentRequest.points) return current;
+      return { ...current, children: current.children.map(item => item.id === currentChild.id ? { ...item, balance: item.balance - currentRequest.points } : item), requests: (current.requests ?? []).map(item => item.id === requestId ? { ...item, status: 'approved' } : item), activity: [{ id: uid(), text: currentRequest.title, detail: `${currentChild.name} · ${toFa(currentRequest.points)} ستاره خرج کرد`, points: currentRequest.points, delta: -currentRequest.points, childId: currentChild.id, requestId: currentRequest.id, action: 'reward-spend', time: todayLabel(), dayKey: todayKey(), kind: 'spend' }, ...current.activity] };
+    });
+    setToast('درخواست تأیید شد و ستاره‌ها از موجودی کم شدند.');
+  };
+  const declineRewardRequest = (requestId: string) => {
+    setData(current => ({ ...current, requests: (current.requests ?? []).map(item => item.id === requestId && item.status === 'pending' ? { ...item, status: 'declined' } : item) }));
+    setToast('درخواست رد شد؛ ستاره‌ای از موجودی کم نشد.');
+  };
+  const adjustStars = (childId: string, delta: number, reason: string) => {
+    const child = data.children.find(item => item.id === childId);
+    if (!child || !Number.isSafeInteger(delta) || delta === 0 || (child.balance + delta < 0 || !Number.isSafeInteger(child.balance + delta)) || !reason.trim()) { setToast('تعداد ستاره یا دلیل اصلاح را بررسی کنید.'); return; }
+    setData(current => {
+      const currentChild = current.children.find(item => item.id === childId);
+      if (!currentChild || currentChild.balance + delta < 0 || !Number.isSafeInteger(currentChild.balance + delta)) return current;
+      return { ...current, children: current.children.map(item => item.id === childId ? { ...item, balance: item.balance + delta } : item), activity: [{ id: uid(), text: 'اصلاح دستی ستاره', detail: `${currentChild.name} · ${reason.trim()}`, points: Math.abs(delta), delta, childId, action: 'adjustment', time: todayLabel(), dayKey: todayKey(), kind: delta > 0 ? 'earn' : 'spend' }, ...current.activity] };
+    });
+    closeModal(); setToast(`موجودی ${child.name} اصلاح شد.`);
+  };
+  const undoActivity = (activityId: string) => {
+    const item = data.activity.find(entry => entry.id === activityId);
+    const child = data.children.find(entry => entry.id === item?.childId);
+    if (!item || !child || !item.delta || item.action === 'undo' || item.reversedBy || item.paymentStatus === 'paid') { setToast('این تراکنش قابل بازگردانی نیست.'); return; }
+    if (child.balance - item.delta < 0 || !Number.isSafeInteger(child.balance - item.delta)) { setToast('برای بازگردانی کافی استاره در موجودی نیست؛ یک تراکنش اصلاحی دستی ثبت کنید.'); return; }
+    const reversalId = uid();
+    setData(current => {
+      const original = current.activity.find(entry => entry.id === activityId);
+      const currentChild = current.children.find(entry => entry.id === original?.childId);
+      if (!original || !currentChild || original.delta === undefined || original.action === 'undo' || original.reversedBy || original.paymentStatus === 'paid' || currentChild.balance - original.delta < 0 || !Number.isSafeInteger(currentChild.balance - original.delta)) return current;
+      const inverse = -original.delta;
+      return {
+        ...current,
+        children: current.children.map(entry => entry.id === currentChild.id ? { ...entry, balance: entry.balance + inverse } : entry),
+        tasks: original.taskId ? current.tasks.map(task => task.id === original.taskId && task.status === 'done' ? { ...task, status: 'pending', submitted: false } : task) : current.tasks,
+        requests: original.requestId ? (current.requests ?? []).map(request => request.id === original.requestId ? { ...request, status: 'reversed' as const } : request) : current.requests,
+        activity: [{ id: reversalId, text: 'بازگردانی تراکنش', detail: `${currentChild.name} · اصلاح «${original.text}»`, points: Math.abs(original.delta), delta: inverse, childId: currentChild.id, action: 'undo', reversalOf: original.id, time: todayLabel(), dayKey: todayKey(), kind: inverse > 0 ? 'earn' : 'spend' }, ...current.activity.map(entry => entry.id === original.id ? { ...entry, reversedBy: reversalId } : entry)],
+      };
+    });
+    setToast('تراکنش با یک رویداد اصلاحی بازگردانده شد.');
+  };
+  const markCashoutPaid = (activityId: string) => {
+    setData(current => ({ ...current, activity: current.activity.map(item => item.id === activityId && item.action === 'cashout' && item.paymentStatus === 'pending' && !item.reversedBy ? { ...item, paymentStatus: 'paid', detail: `${item.detail} · پرداخت شد` } : item) }));
+    setToast('پرداخت نقدی انجام‌شده ثبت شد.');
+  };
+  const useCloudData = () => {
+    const remote = pendingCloudData.current;
+    if (!remote || !cloudUser || !cloudConflict.current || cloudWritePending) return;
+    if (!window.confirm('نسخهٔ ابری جایگزین اطلاعات این دستگاه شود؟ تغییرات محلی ادغام نمی‌شوند. ابتدا از اطلاعات فعلی پشتیبان بگیرید.')) return;
+    const day = todayKey();
+    const incoming = { ...remote, requests: remote.requests ?? [], tasks: remote.dayKey === day ? remote.tasks : rolloverTasks(remote.tasks, remote.routines, day), dayKey: day };
+    lastCloudState.current = JSON.stringify(remote);
+    pendingCloudData.current = null;
+    cloudEpoch.current += 1;
+    cloudConflict.current = false;
+    setCanUseCloudData(false);
+    dataRef.current = incoming;
+    setData(incoming);
+    setCloudReady(true);
+    setCloudStatus('online');
+    setCloudMessage('');
+    setToast('نسخهٔ ابری روی این دستگاه بارگذاری شد.');
   };
   const saveCloudConfiguration = (configuration: FamilyFirebaseConfig) => {
     storeFirebaseConfig(configuration);
@@ -414,6 +599,20 @@ function App() {
     try { await logoutFamilyAccount(firebaseConfig); setToast('از حساب ابری خارج شدید؛ اطلاعات همین گوشی باقی می‌ماند.'); }
     catch (error) { setCloudMessage(friendlyFirebaseError(error)); }
   };
+  const saveReminderSettings = async () => {
+    if (reminderBusy) return;
+    setReminderBusy(true);
+    try {
+      const result = await configureDailyReminder(reminderPreferences.enabled, reminderPreferences.time);
+      setReminderMessage(result.message);
+      if (result.ok || result.previousCancelled) {
+        const preferences = result.previousCancelled ? { ...reminderPreferences, enabled: false } : reminderPreferences;
+        if (result.previousCancelled) setReminderPreferences(preferences);
+        try { localStorage.setItem(REMINDER_KEY, JSON.stringify(preferences)); }
+        catch { setReminderMessage(`${result.message} ذخیرهٔ تنظیم در دستگاه ممکن نشد.`); }
+      }
+    } finally { setReminderBusy(false); }
+  };
   const exportData = () => {
     const blob = new Blob([JSON.stringify({ format: 'setareh-family-backup-v1', data, firebaseConfig }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -430,11 +629,15 @@ function App() {
       if (!window.confirm('اطلاعات فعلی با نسخه‌ی پشتیبان جایگزین شود؟')) return;
       const day = todayKey();
       const tasks = imported.dayKey === day ? imported.tasks : rolloverTasks(imported.tasks, imported.routines, day);
-      setData({ ...freshData(), ...imported, tasks, pointsToToman: Number(imported.pointsToToman) || 1000, dayKey: day });
+      setData({ ...freshData(), ...imported, requests: imported.requests ?? [], tasks, pointsToToman: Number(imported.pointsToToman) || 1000, dayKey: day });
       if (importedConfig) { storeFirebaseConfig(importedConfig); setFirebaseConfig(importedConfig); }
       setToast(importedConfig ? 'نسخه‌ی پشتیبان و تنظیمات Firebase بازیابی شد؛ حالا وارد حساب خانواده شوید.' : 'نسخه‌ی پشتیبان بازیابی شد.');
     } catch { setToast('فایل پشتیبان معتبر نیست.'); }
   };
+
+  if (initial.error) return <main className="access-screen" dir="rtl"><section className="access-card"><h1>اطلاعات دستگاه خوانده نشد</h1><p>برای جلوگیری از حذف اطلاعات، ذخیره‌سازی و همگام‌سازی متوقف شد. داده‌های اصلی تغییر نکرده‌اند. در صورت امکان از آن‌ها نسخه پشتیبان بگیرید.</p><button className="primary-btn" onClick={() => { try { const raw = localStorage.getItem(STORAGE_KEY); if (raw === null) return; const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = 'setareh-recovery.json'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); } catch { setToast('دسترسی به اطلاعات دستگاه ممکن نیست.'); } }}>دانلود اطلاعات اصلی</button>{toast && <p role="alert">{toast}</p>}</section></main>;
+  if (accessMode === 'setup' || accessMode === 'locked') return <AccessGate mode={accessMode} childrenList={data.children} onUnlocked={() => setAccessMode('parent')} onKidMode={childId => { setActiveKidId(childId); setAccessMode('kid'); }}/>
+  if (accessMode === 'kid') return <KidMode child={data.children.find(child => child.id === activeKidId)} tasks={data.tasks} rewards={data.rewards} requests={data.requests ?? []} rate={data.pointsToToman} onSubmitTask={submitTaskForApproval} onRequestReward={requestReward} onExit={() => setAccessMode('locked')}/>;
 
   const dashboard = <>
     <section className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-dot"/> فضای گرم خانواده‌ی شما</div><h1>سلام، روزتون پر از <em>لبخند!</em> <span>☀️</span></h1><p>برای محمد حسین، محمد مهدی و زهرا یک روز پربار و شاد بسازیم.</p></div><button className="primary-btn" onClick={() => openModal('task')}><Plus size={18}/> تعریف کار</button></section>
@@ -442,7 +645,7 @@ function App() {
     <section className="stats-grid"><StatCard icon={<CheckCircle2/>} label="کارهای امروز در انتظار تأیید" value={toFa(pending.length)} note={pending.length ? 'با تأیید، ستاره اضافه می‌شود' : 'همه‌چیز مرتبه'} tone="amber"/><StatCard icon={<Coins/>} label="موجودی کل ستاره‌ها" value={toFa(totalPoints)} note={toman(totalPoints, data.pointsToToman)} tone="green"/><StatCard icon={<Trophy/>} label="جایزه‌های آماده" value={toFa(data.rewards.length)} note="برای انگیزه‌ی بیشتر" tone="violet"/><StatCard icon={<Target/>} label="اعضای خانواده" value={toFa(data.children.length)} note="هر روز یک قدم بهتر" tone="blue"/></section>
     <div className="dashboard-grid"><section className="panel pending-panel"><div className="section-head"><div><h3>کارهای امروز <span className="small-count">{toFa(pending.length)}</span></h3><p>پس از انجام کار، والد ستاره را تأیید می‌کند.</p></div><button className="text-link" onClick={() => setPage('کارها')}>مدیریت کارها <ChevronLeft size={16}/></button></div>{pending.length ? <div className="task-list">{pending.slice(0, 5).map(task => <TaskRow key={task.id} task={task} child={data.children.find(child => child.id === task.childId)} onApprove={() => approveTask(task)} onEdit={() => openModal(task.routineId ? 'routine' : 'task', task.routineId ? data.routines.find(r => r.id === task.routineId) : task)} onDelete={() => removeTask(task)} rate={data.pointsToToman}/>)}</div> : <EmptyState icon="🎉" title="کار منتظر تأیید نداریم" text="برنامه‌ی فردا آماده است؛ یک کار دیگر هم می‌توانید اضافه کنید." button="تعریف کار" onClick={() => openModal('task')}/>}</section>
       <section className="panel children-panel"><div className="section-head"><div><h3>بچه‌های خانواده</h3><p>ستاره و جایزه‌ی هر نفر.</p></div><button className="round-add" onClick={() => openModal('child')} aria-label="افزودن فرزند"><Plus size={20}/></button></div><div className="child-list">{data.children.map(child => <ChildRow key={child.id} child={child} pointsToToman={data.pointsToToman}/>)}</div><button className="soft-btn full-btn" onClick={() => setPage('فرزندان')}>مدیریت فرزندان <ChevronLeft size={15}/></button></section>
-      <section className="panel activity-panel"><div className="section-head"><div><h3>تازه‌های خانواده</h3><p>تلاش‌ها و جایزه‌های اخیر.</p></div><button className="text-link" onClick={() => setPage('گزارش')}>گزارش کامل <ChevronLeft size={16}/></button></div><ActivityList items={data.activity.slice(0, 5)}/>{!data.activity.length && <p className="empty-inline">با تأیید اولین کار، گزارش اینجا نمایش داده می‌شود.</p>}</section>
+      <section className="panel activity-panel"><div className="section-head"><div><h3>تازه‌های خانواده</h3><p>تلاش‌ها و جایزه‌های اخیر.</p></div><button className="text-link" onClick={() => setPage('گزارش')}>گزارش کامل <ChevronLeft size={16}/></button></div><ActivityList items={data.activity.slice(0, 5)} onUndo={undoActivity} onMarkPaid={markCashoutPaid}/>{!data.activity.length && <p className="empty-inline">با تأیید اولین کار، گزارش اینجا نمایش داده می‌شود.</p>}</section>
       <section className="quote-card"><div className="quote-top"><span className="quote-icon">💛</span><span className="quote-label">یادآوری امروز</span></div><blockquote>«تشویق، تلاش بچه‌ها را به عادت‌های قشنگ تبدیل می‌کند.»</blockquote><div className="quote-bottom"><span/> یک جمله‌ی مهربان، روزی به‌یادماندنی می‌سازد <span>✦</span></div><div className="quote-decoration">“</div></section></div>
   </>;
 
@@ -457,24 +660,47 @@ function App() {
     </aside>
     {mobileMenu && <button aria-label="بستن منو" className="scrim" onClick={() => setMobileMenu(false)}/>}
     <main className="main-area">
-      <header className="topbar"><div className="topbar-main"><button className="icon-btn mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="باز کردن منو"><Menu size={23}/></button><div className="breadcrumbs"><span>خانواده‌ی ما</span><ChevronLeft size={15}/><b>{tab}</b></div><div className="top-actions"><span className="date-chip"><CalendarDays size={15}/>{todayLabel()}</span><button className={`sync-chip ${cloudStatus}`} onClick={() => setPage('تنظیمات')} title="وضعیت همگام‌سازی">{cloudStatus === 'online' ? <Cloud size={16}/> : cloudStatus === 'connecting' ? <Cloud size={16}/> : <CloudOff size={16}/>}<span>{cloudStatus === 'online' ? 'همگام' : cloudStatus === 'connecting' ? 'در حال اتصال' : cloudStatus === 'error' ? 'خطای اتصال' : 'محلی'}</span></button><button className="icon-btn notification" aria-label="کارهای در انتظار" onClick={() => { setPage('کارها'); setToast(pending.length ? `${toFa(pending.length)} کار منتظر تأیید شماست.` : 'کار تأییدنشده‌ای برای امروز ندارید.'); }}><Bell size={20}/>{pending.length > 0 && <i/>}</button><div className="top-avatar">👨🏻</div></div></div><nav className="top-tabs" aria-label="منوی اصلی">{navItems.map(({ label, icon: Icon }) => <button key={label} className={tab === label ? 'active' : ''} onClick={() => setPage(label)}><Icon size={18}/><span>{label}</span></button>)}</nav></header>
+      <header className="topbar"><div className="topbar-main"><button className="icon-btn mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="باز کردن منو"><Menu size={23}/></button><div className="breadcrumbs"><span>خانواده‌ی ما</span><ChevronLeft size={15}/><b>{tab}</b></div><div className="top-actions"><span className="date-chip"><CalendarDays size={15}/>{todayLabel()}</span><button className="icon-btn lock-now" onClick={() => setAccessMode('locked')} aria-label="قفل صفحه والد" title="قفل صفحه والد"><LockKeyhole size={18}/></button><button className={`sync-chip ${cloudStatus}`} onClick={() => setPage('تنظیمات')} title="وضعیت همگام‌سازی">{cloudStatus === 'online' ? <Cloud size={16}/> : cloudStatus === 'connecting' ? <Cloud size={16}/> : <CloudOff size={16}/>}<span>{cloudStatus === 'online' ? 'همگام' : cloudStatus === 'connecting' ? 'در حال اتصال' : cloudStatus === 'error' ? 'خطای اتصال' : 'محلی'}</span></button><button className="icon-btn notification" aria-label="کارهای در انتظار" onClick={() => { setPage('کارها'); setToast(pending.length ? `${toFa(pending.length)} کار منتظر تأیید شماست.` : 'کار تأییدنشده‌ای برای امروز ندارید.'); }}><Bell size={20}/>{pending.length > 0 && <i/>}</button><div className="top-avatar">👨🏻</div></div></div><nav className="top-tabs" aria-label="منوی اصلی">{navItems.map(({ label, icon: Icon }) => <button key={label} className={tab === label ? 'active' : ''} onClick={() => setPage(label)}><Icon size={18}/><span>{label}</span></button>)}</nav></header>
       <div className="page-content">
         {tab === 'خانه' && dashboard}
-        {tab === 'فرزندان' && <><PageHeading title="فرزندان خانواده" subtitle="نام، تاریخ تولد و ستاره هر فرزند را هر زمان تغییر دهید." action="افزودن فرزند" onAction={() => openModal('child')}/><section className="children-cards">{data.children.map(child => <ChildProfile key={child.id} child={child} pointsToToman={data.pointsToToman} tasks={data.tasks} onEdit={() => openModal('child', child)} onDelete={() => removeChild(child)} onTasks={() => { setSelectedChild(child.id); setPage('کارها'); }}/>) }<button className="add-child-card" onClick={() => openModal('child')}><span><Plus size={24}/></span><b>افزودن فرزند</b><small>پروفایل تازه بسازید</small></button></section><section className="panel family-note"><ShieldCheck size={23}/><div><b>حریم خصوصی خانواده</b><p>اطلاعات به‌صورت محلی روی همین دستگاه ذخیره می‌شود. از بخش تنظیمات نسخه‌ی پشتیبان بگیرید.</p></div></section></>}
+        {tab === 'فرزندان' && <><PageHeading title="فرزندان خانواده" subtitle="نام، تاریخ تولد و ستاره هر فرزند را هر زمان تغییر دهید." action="افزودن فرزند" onAction={() => openModal('child')}/><section className="children-cards">{data.children.map(child => <ChildProfile key={child.id} child={child} pointsToToman={data.pointsToToman} tasks={data.tasks} onEdit={() => openModal('child', child)} onDelete={() => removeChild(child)} onAdjust={() => openModal('adjustment', child)} onTasks={() => { setSelectedChild(child.id); setPage('کارها'); }}/>) }<button className="add-child-card" onClick={() => openModal('child')}><span><Plus size={24}/></span><b>افزودن فرزند</b><small>پروفایل تازه بسازید</small></button></section><section className="panel family-note"><ShieldCheck size={23}/><div><b>حریم خصوصی خانواده</b><p>اطلاعات به‌صورت محلی روی همین دستگاه ذخیره می‌شود. از بخش تنظیمات نسخه‌ی پشتیبان بگیرید.</p></div></section></>}
         {tab === 'کارها' && <><PageHeading title="کارها و برنامه‌ی روزانه" subtitle="برنامه‌های هرروزه، کارهای امروز و ستاره قابل ویرایش‌اند." action="تعریف کار یک‌باره" onAction={() => openModal('task')}/><section className="panel routines-panel"><div className="section-head"><div><h3><CalendarDays size={19}/> برنامه‌های تکرارشونده</h3><p>کارهای فعال هر روز خودکار برای فرزندها ساخته می‌شوند.</p></div><button className="primary-btn compact-btn" onClick={() => openModal('routine')}><Plus size={17}/> افزودن برنامه</button></div><div className="routine-list">{data.routines.map(routine => <RoutineRow key={routine.id} routine={routine} child={data.children.find(child => child.id === routine.childId)} rate={data.pointsToToman} onEdit={() => openModal('routine', routine)} onDelete={() => removeRoutine(routine)} onToggle={() => toggleRoutine(routine)}/>)}</div>{!data.routines.length && <EmptyState icon="📅" title="برنامه‌ی روزانه‌ای ندارید" text="یک برنامه‌ی تکرارشونده اضافه کنید؛ مثل تمرین زبان یا ورزش روزانه." button="افزودن برنامه" onClick={() => openModal('routine')}/>}</section><section className="panel list-page"><div className="section-head list-title"><div><h3>فهرست کارها</h3><p>تأیید والد ستاره را به کیف پول اضافه می‌کند.</p></div><span className="history-badge">{toFa(filteredTasks.length)} کار</span></div><div className="filter-bar"><div className="search-box"><Search size={19}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="جست‌وجوی عنوان کار..."/></div><select value={selectedChild} onChange={event => setSelectedChild(event.target.value)} aria-label="فیلتر فرزند"><option value="all">همه‌ی فرزندان</option>{data.children.map(child => <option value={child.id} key={child.id}>{child.name}</option>)}</select><button className="soft-btn today-filter" onClick={() => setShowTaskHistory(value => !value)}>{showTaskHistory ? 'فقط امروز' : 'نمایش تاریخچه'}</button></div><div className="task-list full-task-list">{filteredTasks.map(task => <TaskRow key={task.id} task={task} child={data.children.find(child => child.id === task.childId)} onApprove={() => approveTask(task)} onEdit={() => openModal(task.routineId ? 'routine' : 'task', task.routineId ? data.routines.find(routine => routine.id === task.routineId) : task)} onDelete={() => removeTask(task)} rate={data.pointsToToman}/>)}</div>{!filteredTasks.length && <EmptyState icon="📝" title="کاری پیدا نشد" text="جست‌وجوی دیگری انجام دهید یا کار تازه‌ای ثبت کنید." button="تعریف کار" onClick={() => openModal('task')}/>}</section></>}
-        {tab === 'جایزه‌ها' && <><PageHeading title="فروشگاه جایزه‌ها" subtitle="هزینه‌ی هر جایزه را متناسب با ارزش ستاره‌ها تنظیم کنید." action="افزودن جایزه" onAction={() => openModal('reward')}/><div className="redeem-hint"><Sparkles size={19}/><span>هر ستاره فعلاً معادل {toFa(data.pointsToToman)} تومان است.</span><button className="text-link" onClick={() => setPage('تنظیمات')}>تغییر نرخ <ChevronLeft size={16}/></button><span className="hint-stars">{toFa(totalPoints)} <Star size={16} fill="currentColor"/></span><button className="cashout-trigger" onClick={() => setCashoutOpen(true)}><Wallet size={18}/> تبدیل ستاره به پول نقد</button></div><section className="reward-grid">{data.rewards.map(reward => <RewardCard key={reward.id} reward={reward} childrenList={data.children} onRedeem={redeemReward} onEdit={() => openModal('reward', reward)} onDelete={() => removeReward(reward)} rate={data.pointsToToman}/>) }<button className="add-reward-card" onClick={() => openModal('reward')}><span><Plus size={24}/></span><b>جایزه‌ی تازه</b><small>یک انگیزه‌ی دوست‌داشتنی بسازید</small></button></section></>}
-        {tab === 'گزارش' && <><PageHeading title="گزارش خانواده" subtitle="موجودی، تلاش‌ها و ارزش تومانی ستاره‌های خانواده."/><div className="report-summary"><StatCard icon={<CheckCircle2/>} label="کارهای تأییدشده‌ی امروز" value={toFa(finished.length)} note="از برنامه‌ی امروز" tone="green"/><StatCard icon={<Wallet/>} label="موجودی ستاره‌ها" value={toFa(totalPoints)} note={toman(totalPoints, data.pointsToToman)} tone="amber"/><StatCard icon={<Gift/>} label="جایزه‌های دریافت‌شده" value={toFa(data.activity.filter(item => item.kind === 'spend' && item.money === undefined).length)} note="لحظه‌های شیرین" tone="violet"/></div><section className="panel report-panel"><div className="section-head"><div><h3>تاریخچه‌ی خانواده</h3><p>همه‌ی ستاره‌ها و تلاش‌ها در یک نگاه.</p></div><span className="history-badge"><Activity size={17}/>{toFa(data.activity.length)} رویداد</span></div><ActivityList items={data.activity}/>{!data.activity.length && <EmptyState icon="✨" title="هنوز گزارشی نداریم" text="با ثبت اولین کار، اینجا پر از خبرهای خوب می‌شود."/>}</section></>}
-        {tab === 'تنظیمات' && <><PageHeading title="تنظیمات و پشتیبان" subtitle="نرخ جایزه، همگام‌سازی گوشی‌ها و پشتیبان را مدیریت کنید."/><CloudSettings config={firebaseConfig} status={cloudStatus} user={cloudUser} message={cloudMessage} onSaveConfig={saveCloudConfiguration} onRegister={registerCloudAccount} onLogin={loginCloudAccount} onLogout={logoutCloudAccount}/><div className="settings-grid"><section className="panel setting-card"><div className="setting-icon green"><Coins size={23}/></div><h3>ارزش هر ستاره</h3><p>به‌ازای هر ستاره، چند تومان جایزه در نظر گرفته شود؟</p><label className="settings-rate-label">تومان برای هر ستاره<div className="number-input"><input type="number" min="1" max="10000000" step="1" value={data.pointsToToman} onChange={event => { const rate = Number(event.target.value); if (rate > 0) setData(current => ({ ...current, pointsToToman: rate })); }}/><span>تومان</span></div></label><div className="setting-example"><span>مثال: ۱۰ ستاره برابر است با</span><b>{toman(10, data.pointsToToman)}</b></div></section><section className="panel setting-card"><div className="setting-icon violet"><Download size={22}/></div><h3>پشتیبان‌گیری</h3><p>نسخه‌ی پشتیبان را نگه دارید تا اطلاعات بچه‌ها، کارها و ستاره‌ها محفوظ بماند.</p><button className="primary-btn" onClick={exportData}><Download size={18}/> دریافت فایل پشتیبان</button><label className="import-label"><FileText size={17}/> بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void importData(event.target.files?.[0]); event.target.value = ''; }}/></label></section></div><section className="panel family-note"><ShieldCheck size={23}/><div><b>همگام‌سازی در دستگاه‌های خانواده</b><p>پس از اتصال Firebase، تغییرات روی گوشی‌های واردشده با همان حساب به‌صورت زنده همگام می‌شوند؛ بدون اتصال، نسخه‌ی محلی و پشتیبان شما محفوظ می‌ماند.</p></div></section></>}
+        {tab === 'جایزه‌ها' && <><PageHeading title="فروشگاه جایزه‌ها" subtitle="هزینه‌ی هر جایزه را متناسب با ارزش ستاره‌ها تنظیم کنید." action="افزودن جایزه" onAction={() => openModal('reward')}/><div className="redeem-hint"><Sparkles size={19}/><span>هر ستاره فعلاً معادل {toFa(data.pointsToToman)} تومان است.</span><button className="text-link" onClick={() => setPage('تنظیمات')}>تغییر نرخ <ChevronLeft size={16}/></button><span className="hint-stars">{toFa(totalPoints)} <Star size={16} fill="currentColor"/></span><button className="cashout-trigger" onClick={() => setCashoutOpen(true)}><Wallet size={18}/> تبدیل ستاره به پول نقد</button></div><PendingRewardRequests requests={data.requests ?? []} childrenList={data.children} onApprove={approveRewardRequest} onDecline={declineRewardRequest}/><section className="reward-grid">{data.rewards.map(reward => <RewardCard key={reward.id} reward={reward} childrenList={data.children} onRedeem={redeemReward} onEdit={() => openModal('reward', reward)} onDelete={() => removeReward(reward)} rate={data.pointsToToman}/>) }<button className="add-reward-card" onClick={() => openModal('reward')}><span><Plus size={24}/></span><b>جایزه‌ی تازه</b><small>یک انگیزه‌ی دوست‌داشتنی بسازید</small></button></section></>}
+        {tab === 'گزارش' && <><PageHeading title="گزارش خانواده" subtitle="موجودی، تلاش‌ها و ارزش تومانی ستاره‌های خانواده."/><div className="report-summary"><StatCard icon={<CheckCircle2/>} label="کارهای تأییدشده‌ی امروز" value={toFa(finished.length)} note="از برنامه‌ی امروز" tone="green"/><StatCard icon={<Wallet/>} label="موجودی ستاره‌ها" value={toFa(totalPoints)} note={toman(totalPoints, data.pointsToToman)} tone="amber"/><StatCard icon={<Gift/>} label="جایزه‌های دریافت‌شده" value={toFa(data.activity.filter(item => item.kind === 'spend' && item.money === undefined).length)} note="لحظه‌های شیرین" tone="violet"/></div><TrendChart points={reportPoints} range={reportRange} onRangeChange={setReportRange}/><section className="panel report-panel"><div className="section-head"><div><h3>تاریخچه‌ی خانواده</h3><p>همه‌ی ستاره‌ها و تلاش‌ها در یک نگاه.</p></div><span className="history-badge"><Activity size={17}/>{toFa(data.activity.length)} رویداد</span></div><ActivityList items={data.activity} onUndo={undoActivity} onMarkPaid={markCashoutPaid}/>{!data.activity.length && <EmptyState icon="✨" title="هنوز گزارشی نداریم" text="با ثبت اولین کار، اینجا پر از خبرهای خوب می‌شود."/>}</section></>}
+        {tab === 'تنظیمات' && <><PageHeading title="تنظیمات و پشتیبان" subtitle="نرخ جایزه، همگام‌سازی گوشی‌ها و پشتیبان را مدیریت کنید."/><CloudSettings config={firebaseConfig} status={cloudStatus} user={cloudUser} message={cloudMessage} canUseCloudData={canUseCloudData} cloudWritePending={cloudWritePending} onUseCloudData={useCloudData} onSaveConfig={saveCloudConfiguration} onRegister={registerCloudAccount} onLogin={loginCloudAccount} onLogout={logoutCloudAccount}/><section className="panel parent-security-card"><span><ShieldCheck size={20}/></span><div><b>قفل والدین</b><small>رمز این دستگاه را تغییر دهید؛ برای گوشی دیگر باید جداگانه رمز تعیین شود.</small></div><button className="soft-btn" onClick={() => setAccessMode('setup')}><LockKeyhole size={16}/>تغییر رمز والد</button></section><section className="panel reminder-card"><div className="reminder-symbol"><Bell size={20}/></div><div className="reminder-copy"><b>یادآوری روی گوشی</b><small>اعلان محلی روزانه برای بررسی کارها؛ پس از اجازه‌ی اعلان در Android.</small></div><label className="reminder-enable"><input type="checkbox" disabled={reminderBusy} checked={reminderPreferences.enabled} onChange={event => setReminderPreferences(current => ({ ...current, enabled: event.target.checked }))}/>فعال</label><label className="reminder-time">زمان<input type="time" disabled={reminderBusy} value={reminderPreferences.time} onChange={event => setReminderPreferences(current => ({ ...current, time: event.target.value }))}/></label><button className="soft-btn" disabled={reminderBusy} onClick={() => void saveReminderSettings()}>{reminderBusy ? 'در حال ذخیره…' : 'ذخیره‌ی یادآور'}</button>{reminderMessage && <p className="reminder-message" role="status">{reminderMessage}</p>}</section><div className="settings-grid"><section className="panel setting-card"><div className="setting-icon green"><Coins size={23}/></div><h3>ارزش هر ستاره</h3><p>به‌ازای هر ستاره، چند تومان جایزه در نظر گرفته شود؟</p><label className="settings-rate-label">تومان برای هر ستاره<div className="number-input"><input type="number" min="1" max="10000000" step="1" value={data.pointsToToman} onChange={event => { const rate = Number(event.target.value); if (Number.isSafeInteger(rate) && rate > 0 && rate <= 10000000) setData(current => ({ ...current, pointsToToman: rate })); }}/><span>تومان</span></div></label><div className="setting-example"><span>مثال: ۱۰ ستاره برابر است با</span><b>{toman(10, data.pointsToToman)}</b></div></section><section className="panel setting-card"><div className="setting-icon violet"><Download size={22}/></div><h3>پشتیبان‌گیری</h3><p>نسخه‌ی پشتیبان را نگه دارید تا اطلاعات بچه‌ها، کارها و ستاره‌ها محفوظ بماند.</p><button className="primary-btn" onClick={exportData}><Download size={18}/> دریافت فایل پشتیبان</button><label className="import-label"><FileText size={17}/> بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void importData(event.target.files?.[0]); event.target.value = ''; }}/></label></section></div><section className="panel family-note"><ShieldCheck size={23}/><div><b>همگام‌سازی در دستگاه‌های خانواده</b><p>همگام‌سازی تغییرات هم‌زمان یا آفلاین هنوز ایمن و آزموده نشده است؛ پیش از اتصال از داده‌ها پشتیبان بگیرید.</p></div></section></>}
         <footer className="footer"><span>ساخته‌شده با <Heart size={14} fill="currentColor"/> برای روزهای بهتر خانواده</span><span>ستاره · نسخه‌ی ۲.۰</span></footer>
       </div>
     </main>
     <nav className="mobile-bottom-nav">{navItems.slice(0, 5).map(({ label, icon: Icon }) => <button className={tab === label ? 'active' : ''} key={label} onClick={() => setPage(label)}><Icon size={22}/><span>{label}</span></button>)}</nav>
-    {modal && <Modal title={modal === 'child' ? (editing ? 'ویرایش اطلاعات فرزند' : 'افزودن فرزند') : modal === 'task' ? (editing ? 'ویرایش کار امروز' : 'تعریف کار یک‌باره') : modal === 'routine' ? (editing ? 'ویرایش برنامه‌ی روزانه' : 'افزودن برنامه‌ی روزانه') : (editing ? 'ویرایش جایزه' : 'ساخت جایزه‌ی تازه')} onClose={closeModal}><FormContent type={modal} item={editing} childrenList={data.children} onChild={saveChild} onTask={saveTask} onRoutine={saveRoutine} onReward={saveReward} onClose={closeModal}/></Modal>}
+    {modal && <Modal title={modal === 'child' ? (editing ? 'ویرایش اطلاعات فرزند' : 'افزودن فرزند') : modal === 'task' ? (editing ? 'ویرایش کار امروز' : 'تعریف کار یک‌باره') : modal === 'routine' ? (editing ? 'ویرایش برنامه‌ی روزانه' : 'افزودن برنامه‌ی روزانه') : modal === 'adjustment' ? 'اصلاح موجودی ستاره' : (editing ? 'ویرایش جایزه' : 'ساخت جایزه‌ی تازه')} onClose={closeModal}>{modal === 'adjustment' ? <AdjustmentForm child={editing as Child | undefined} onAdjust={adjustStars} onClose={closeModal}/> : <FormContent type={modal} item={editing} childrenList={data.children} onChild={saveChild} onTask={saveTask} onRoutine={saveRoutine} onReward={saveReward} onClose={closeModal}/>}</Modal>}
     {cashoutOpen && <Modal title="تبدیل ستاره به پول نقد" onClose={() => setCashoutOpen(false)}><CashoutForm childrenList={data.children} rate={data.pointsToToman} onCashOut={cashOutStars} onClose={() => setCashoutOpen(false)}/></Modal>}
     {toast && <div className="toast" role="status"><span><Check size={18}/></span>{toast}<button onClick={() => setToast('')} aria-label="بستن"><X size={18}/></button></div>}
   </div>;
 }
 
+type TrendPoint = { key: string; label: string; earned: number; spent: number; tasks: number };
+function TrendChart({ points, range, onRangeChange }: { points: TrendPoint[]; range: 'week' | 'month'; onRangeChange: (range: 'week' | 'month') => void }) {
+  const maxEarned = Math.max(1, ...points.map(point => point.earned));
+  const totalEarned = points.reduce((sum, point) => sum + point.earned, 0);
+  const totalSpent = points.reduce((sum, point) => sum + point.spent, 0);
+  const totalTasks = points.reduce((sum, point) => sum + point.tasks, 0);
+  return <section className="panel trend-panel"><div className="trend-header"><div><h3>روند خانواده</h3><p>{toFa(totalTasks)} کار تکمیل‌شده · {toFa(totalEarned)} ستاره گرفته‌شده · {toFa(totalSpent)} ستاره خرج‌شده</p></div><div className="trend-range"><button className={range === 'week' ? 'active' : ''} onClick={() => onRangeChange('week')}>۷ روز</button><button className={range === 'month' ? 'active' : ''} onClick={() => onRangeChange('month')}>۳۰ روز</button></div></div><div className={`trend-chart ${range === 'month' ? 'monthly' : ''}`}>{points.map((point, index) => <div className="trend-column" key={point.key} title={`${point.label}: ${toFa(point.earned)} ستاره گرفته، ${toFa(point.spent)} ستاره خرج شده`}><b>{point.earned ? toFa(point.earned) : ''}</b><div className="trend-bar-track"><i style={{ height: `${point.earned ? Math.max(5, point.earned / maxEarned * 100) : 0}%` }}/></div><small>{range === 'month' && index % 4 !== 0 ? '' : point.label}</small></div>)}</div><div className="trend-legend"><span><i/> ستاره‌های گرفته‌شده</span><span>تغییر خالص در این بازه: {toFa(points.reduce((sum, point) => sum + point.earned - point.spent, 0))} ستاره</span></div></section>;
+}
+function PendingRewardRequests({ requests, childrenList, onApprove, onDecline }: { requests: RewardRequest[]; childrenList: Child[]; onApprove: (id: string) => void; onDecline: (id: string) => void }) {
+  const pending = requests.filter(request => request.status === 'pending');
+  if (!pending.length) return null;
+  return <section className="panel reward-requests"><div className="section-head"><div><h3>درخواست‌های جایزه</h3><p>ستاره فقط پس از تأیید والد کم می‌شود.</p></div><span className="history-badge">{toFa(pending.length)} درخواست</span></div><div className="request-list">{pending.map(request => {
+    const child = childrenList.find(item => item.id === request.childId);
+    const canApprove = Boolean(child && child.balance >= request.points);
+    return <div className="reward-request-row" key={request.id}><span className={`mini-avatar ${child?.color ?? 'blue'}`}><AvatarContent child={child}/></span><div className="request-info"><b>{request.title}</b><small>{child?.name ?? 'فرزند حذف‌شده'} · {toFa(request.points)} ستاره · {request.time}</small></div><button className="request-approve" disabled={!canApprove} onClick={() => onApprove(request.id)}>تأیید</button><button className="request-decline" onClick={() => onDecline(request.id)}>رد</button></div>;
+  })}</div></section>;
+}
+function KidMode({ child, tasks, rewards, requests, rate, onSubmitTask, onRequestReward, onExit }: { child?: Child; tasks: Task[]; rewards: Reward[]; requests: RewardRequest[]; rate: number; onSubmitTask: (taskId: string, childId: string) => void; onRequestReward: (reward: Reward, childId: string) => void; onExit: () => void }) {
+  if (!child) return <main className="kid-shell" dir="rtl"><section className="kid-unavailable"><h1>پروفایل در دسترس نیست</h1><button className="soft-btn" onClick={onExit}>بازگشت به قفل والد</button></section></main>;
+  const todaysTasks = tasks.filter(task => task.childId === child.id && task.dayKey === todayKey());
+  const pendingRequests = requests.filter(request => request.childId === child.id && request.status === 'pending');
+  return <main className="kid-shell" dir="rtl"><header className="kid-header"><div className={`kid-large-avatar ${child.color}`}>{child.photo ? <img src={child.photo} alt=""/> : child.avatar}</div><div className="kid-heading"><span>سلام،</span><h1>{child.name}!</h1><p>امروز یک قدم به جایزه‌ات نزدیک‌تر شو ✨</p></div><button className="kid-parent-exit" onClick={onExit}><LockKeyhole size={17}/> ورود والد</button></header><section className="kid-balance-card"><div><small>موجودی ستاره‌های تو</small><strong>{toFa(child.balance)} <Star size={22} fill="currentColor"/></strong><span>ارزش تقریبی: {toman(child.balance, rate)}</span></div><div className="kid-balance-art">🌟</div></section><section className="kid-panel"><div className="kid-section-title"><div><h2>کارهای امروز</h2><p>بعد از انجام کار، برای والد بفرست تا تأیید کند.</p></div><span>{toFa(todaysTasks.filter(task => task.status === 'done').length)} / {toFa(todaysTasks.length)}</span></div><div className="kid-task-list">{todaysTasks.length ? todaysTasks.map(task => <article className="kid-task" key={task.id}><span className={`kid-task-check ${task.status === 'done' ? 'done' : task.submitted ? 'waiting' : ''}`}>{task.status === 'done' ? <Check size={17}/> : task.submitted ? <CheckCircle2 size={17}/> : '☆'}</span><div><b>{task.title}</b><small>{toFa(task.points)} ستاره</small></div>{task.status === 'done' ? <span className="kid-task-status done">تأیید شد</span> : task.submitted ? <span className="kid-task-status waiting">منتظر والد</span> : <button className="kid-send-task" onClick={() => onSubmitTask(task.id, child.id)}>انجام دادم</button>}</article>) : <div className="kid-empty">کار برنامه‌ریزی‌شده‌ای برای امروز نیست؛ از والد یک کار تازه بخواه!</div>}</div></section><section className="kid-panel"><div className="kid-section-title"><div><h2>فروشگاه جایزه‌ها</h2><p>جایزه‌ای را انتخاب کن تا برای والد درخواست بفرستی.</p></div><Gift size={22}/></div><div className="kid-reward-list">{rewards.map(reward => { const waiting = pendingRequests.some(request => request.rewardId === reward.id); return <article className="kid-reward" key={reward.id}><span className="kid-reward-emoji">{reward.emoji}</span><div><b>{reward.title}</b><small>{toFa(reward.points)} ستاره</small></div><button disabled={waiting || child.balance < reward.points} onClick={() => onRequestReward(reward, child.id)}>{waiting ? 'در انتظار' : child.balance < reward.points ? 'ستاره کافی نیست' : 'درخواست جایزه'}</button></article>; })}</div></section><footer className="kid-footer"><ShieldCheck size={16}/> ستاره‌ها بعد از تأیید والد اضافه یا کم می‌شوند.</footer></main>;
+}
 function AvatarContent({ child }: { child?: Child }) {
   return child?.photo ? <img src={child.photo} alt={child.name ? `عکس ${child.name}` : ''}/> : child?.avatar ?? '🙂';
 }
@@ -482,23 +708,33 @@ function StatCard({ icon, label, value, note, tone }: { icon: ReactNode; label: 
   return <div className="stat-card panel"><div className={`stat-icon ${tone}`}>{icon}</div><div className="stat-label">{label}</div><div className="stat-value">{value}</div><div className="stat-note"><span/> {note}</div></div>;
 }
 function TaskRow({ task, child, onApprove, onEdit, onDelete, rate }: { task: Task; child?: Child; onApprove: () => void; onEdit: () => void; onDelete: () => void; rate: number }) {
-  return <div className={`task-row ${task.status === 'done' ? 'task-completed' : ''}`}><div className={`task-check ${task.status === 'done' ? 'is-done' : ''}`}>{task.status === 'done' ? <Check size={17}/> : <span/>}</div><div className="task-info"><b>{task.title}</b><span><span className={`mini-avatar ${child?.color ?? 'blue'}`}><AvatarContent child={child}/></span>{child?.name ?? 'بدون فرزند'}<i/>{task.category}<i/>{task.date}</span></div><div className="task-points"><Star size={16} fill="currentColor"/>{toFa(task.points)}<small>{toman(task.points, rate)}</small></div><div className="task-controls">{task.status === 'pending' ? <><button className="approve-btn" onClick={onApprove}><Check size={17}/> تأیید</button><button className="row-icon-btn" onClick={onEdit} aria-label="ویرایش کار"><Pencil size={16}/></button><button className="row-icon-btn delete" onClick={onDelete} aria-label="حذف کار"><Trash2 size={16}/></button></> : <span className="done-label"><Check size={16}/> انجام شد</span>}</div></div>;
+  return <div className={`task-row ${task.status === 'done' ? 'task-completed' : ''}`}><div className={`task-check ${task.status === 'done' ? 'is-done' : ''}`}>{task.status === 'done' ? <Check size={17}/> : <span/>}</div><div className="task-info"><b>{task.title}</b><span><span className={`mini-avatar ${child?.color ?? 'blue'}`}><AvatarContent child={child}/></span>{child?.name ?? 'بدون فرزند'}<i/>{task.category}<i/>{task.date}</span></div><div className="task-points"><Star size={16} fill="currentColor"/>{toFa(task.points)}<small>{toman(task.points, rate)}</small></div><div className="task-controls">{task.status === 'pending' ? <>{task.submitted && <span className="submitted-badge">در انتظار والد</span>}<button className="approve-btn" onClick={onApprove}><Check size={17}/> تأیید</button><button className="row-icon-btn" onClick={onEdit} aria-label="ویرایش کار"><Pencil size={16}/></button><button className="row-icon-btn delete" onClick={onDelete} aria-label="حذف کار"><Trash2 size={16}/></button></> : <span className="done-label"><Check size={16}/> انجام شد</span>}</div></div>;
 }
 function ChildRow({ child, pointsToToman }: { child: Child; pointsToToman: number }) { return <div className="child-row"><div className={`child-avatar ${child.color}`}><AvatarContent child={child}/></div><div className="child-info"><b>{child.name}</b><small>{ageLabel(child.birthDate)}</small></div><div className="child-points"><strong>{toFa(child.balance)}</strong><span>{toman(child.balance, pointsToToman)}</span></div><Star className="child-star" size={18} fill="currentColor"/></div>; }
-function ChildProfile({ child, pointsToToman, tasks, onEdit, onDelete, onTasks }: { child: Child; pointsToToman: number; tasks: Task[]; onEdit: () => void; onDelete: () => void; onTasks: () => void }) {
+function ChildProfile({ child, pointsToToman, tasks, onEdit, onDelete, onAdjust, onTasks }: { child: Child; pointsToToman: number; tasks: Task[]; onEdit: () => void; onDelete: () => void; onAdjust: () => void; onTasks: () => void }) {
   const today = todayKey();
   const done = tasks.filter(task => task.childId === child.id && task.dayKey === today && task.status === 'done').length;
   const pending = tasks.filter(task => task.childId === child.id && task.dayKey === today && task.status === 'pending').length;
-  return <article className="child-profile panel"><div className={`profile-avatar ${child.color}`}><AvatarContent child={child}/></div><div className="profile-name"><h3>{child.name}</h3><span>{ageLabel(child.birthDate)} · تولد {formatBirthDate(child.birthDate)}</span></div>{(child.interests || child.note) && <div className="profile-extra">{child.interests && <span className="profile-interest"><Sparkles size={13}/> {child.interests}</span>}{child.note && <p>{child.note}</p>}</div>}<div className="profile-tools"><button className="row-icon-btn" onClick={onEdit} aria-label="ویرایش فرزند"><Pencil size={17}/></button><button className="row-icon-btn delete" onClick={onDelete} aria-label="حذف فرزند"><Trash2 size={17}/></button></div><div className="profile-balance"><Coins size={20}/><strong>{toFa(child.balance)}</strong><span>ستاره</span><i/>{toman(child.balance, pointsToToman)}</div><div className="profile-progress"><div><span>وضعیت کارهای امروز</span><b>{toFa(done)} انجام‌شده · {toFa(pending)} باقی‌مانده</b></div><div className="progress-track"><i style={{ width: `${done + pending ? Math.round(done / (done + pending) * 100) : 0}%` }}/></div></div><div className="profile-footer"><span>ارزش ستاره: {toFa(pointsToToman)} تومان</span><button className="text-link" onClick={onTasks}>دیدن کارها <ChevronLeft size={16}/></button></div></article>;
+  return <article className="child-profile panel"><div className={`profile-avatar ${child.color}`}><AvatarContent child={child}/></div><div className="profile-name"><h3>{child.name}</h3><span>{ageLabel(child.birthDate)} · تولد {formatBirthDate(child.birthDate)}</span></div>{(child.interests || child.note) && <div className="profile-extra">{child.interests && <span className="profile-interest"><Sparkles size={13}/> {child.interests}</span>}{child.note && <p>{child.note}</p>}</div>}<div className="profile-tools"><button className="row-icon-btn" onClick={onEdit} aria-label="ویرایش فرزند"><Pencil size={17}/></button><button className="row-icon-btn delete" onClick={onDelete} aria-label="حذف فرزند"><Trash2 size={17}/></button></div><div className="profile-balance"><Coins size={20}/><strong>{toFa(child.balance)}</strong><span>ستاره</span><i/>{toman(child.balance, pointsToToman)}</div><div className="profile-progress"><div><span>وضعیت کارهای امروز</span><b>{toFa(done)} انجام‌شده · {toFa(pending)} باقی‌مانده</b></div><div className="progress-track"><i style={{ width: `${done + pending ? Math.round(done / (done + pending) * 100) : 0}%` }}/></div></div><div className="profile-footer"><span>ارزش ستاره: {toFa(pointsToToman)} تومان</span><div className="profile-footer-actions"><button className="ledger-adjust" onClick={onAdjust}>اصلاح ستاره</button><button className="text-link" onClick={onTasks}>دیدن کارها <ChevronLeft size={16}/></button></div></div></article>;
 }
 function RoutineRow({ routine, child, rate, onEdit, onDelete, onToggle }: { routine: Routine; child?: Child; rate: number; onEdit: () => void; onDelete: () => void; onToggle: () => void }) {
   const Icon = routine.category === 'زبان انگلیسی' ? Languages : routine.category === 'قرآن' ? BookMarked : routine.category === 'ورزش' ? Dumbbell : BookOpen;
-  return <div className={`routine-row ${routine.active ? '' : 'inactive'}`}><span className="routine-icon"><Icon size={20}/></span><div className="routine-info"><b>{routine.title}</b><span>{child?.name ?? 'فرزند حذف‌شده'} · {routine.category} · روزانه</span></div><div className="routine-reward"><strong>{toFa(routine.points)} ستاره</strong><small>{toman(routine.points, rate)}</small></div><button className={`toggle-switch ${routine.active ? 'on' : ''}`} onClick={onToggle} aria-label={routine.active ? 'متوقف کردن برنامه' : 'فعال کردن برنامه'}><i/></button><button className="row-icon-btn" onClick={onEdit} aria-label="ویرایش برنامه"><Pencil size={16}/></button><button className="row-icon-btn delete" onClick={onDelete} aria-label="حذف برنامه"><Trash2 size={16}/></button></div>;
+  return <div className={`routine-row ${routine.active ? '' : 'inactive'}`}><span className="routine-icon"><Icon size={20}/></span><div className="routine-info"><b>{routine.title}</b><span>{child?.name ?? 'فرزند حذف‌شده'} · {routine.category} · {routineScheduleLabel(routine.days)}</span></div><div className="routine-reward"><strong>{toFa(routine.points)} ستاره</strong><small>{toman(routine.points, rate)}</small></div><button className={`toggle-switch ${routine.active ? 'on' : ''}`} onClick={onToggle} aria-label={routine.active ? 'متوقف کردن برنامه' : 'فعال کردن برنامه'}><i/></button><button className="row-icon-btn" onClick={onEdit} aria-label="ویرایش برنامه"><Pencil size={16}/></button><button className="row-icon-btn delete" onClick={onDelete} aria-label="حذف برنامه"><Trash2 size={16}/></button></div>;
 }
 function RewardCard({ reward, childrenList, onRedeem, onEdit, onDelete, rate }: { reward: Reward; childrenList: Child[]; onRedeem: (reward: Reward, child: Child) => void; onEdit: () => void; onDelete: () => void; rate: number }) {
   return <article className="reward-card panel"><div className="reward-tools"><button className="row-icon-btn" onClick={onEdit} aria-label="ویرایش جایزه"><Pencil size={16}/></button><button className="row-icon-btn delete" onClick={onDelete} aria-label="حذف جایزه"><Trash2 size={16}/></button></div><div className={`reward-emoji ${reward.color}`}>{reward.emoji}</div><h3>{reward.title}</h3><div className="reward-cost"><Star size={17} fill="currentColor"/>{toFa(reward.points)}<span>ستاره</span></div><div className="reward-money">معادل {toman(reward.points, rate)}</div><div className="reward-actions">{childrenList.map(child => <button key={child.id} className="redeem-btn" disabled={child.balance < reward.points} onClick={() => onRedeem(reward, child)}>ثبت برای {child.name}</button>)}</div></article>;
 }
-function ActivityList({ items }: { items: ActivityItem[] }) { return <div className="activity-list">{items.map(item => <div className="activity-row" key={item.id}><div className={`activity-icon ${item.kind}`}>{item.money !== undefined ? <Wallet size={19}/> : item.kind === 'spend' ? <Gift size={19}/> : item.kind === 'task' ? <CheckCircle2 size={19}/> : <Star size={18}/>}</div><div className="activity-info"><b>{item.text}</b><span>{item.detail}</span></div><div className="activity-time">{item.time}</div>{item.kind !== 'task' && <div className={`activity-delta ${item.kind}`}>{item.kind === 'spend' ? '−' : '+'}{toFa(item.points ?? 0)} <Star size={14} fill="currentColor"/></div>}</div>)}</div>; }
+function ActivityList({ items, onUndo, onMarkPaid }: { items: ActivityItem[]; onUndo?: (id: string) => void; onMarkPaid?: (id: string) => void }) {
+  return <div className="activity-list">{items.map(item => <div className="activity-row" key={item.id}>
+    <div className={`activity-icon ${item.kind}`}>{item.money !== undefined ? <Wallet size={19}/> : item.kind === 'spend' ? <Gift size={19}/> : item.kind === 'task' ? <CheckCircle2 size={19}/> : <Star size={18}/>}</div>
+    <div className="activity-info"><b>{item.text}</b><span>{item.detail}</span></div><div className="activity-time">{item.time}</div>
+    {item.kind !== 'task' && <div className={`activity-delta ${item.kind}`}>{item.delta !== undefined ? (item.delta > 0 ? '+' : '−') : item.kind === 'spend' ? '−' : '+'}{toFa(item.points ?? 0)} <Star size={14} fill="currentColor"/></div>}
+    {item.reversedBy && <span className="ledger-state">بازگردانده‌شده</span>}
+    {item.action === 'cashout' && item.paymentStatus === 'pending' && !item.reversedBy && onMarkPaid && <button className="ledger-action paid" onClick={() => onMarkPaid(item.id)}>ثبت پرداخت</button>}
+    {item.delta !== undefined && item.delta !== 0 && item.action !== 'undo' && !item.reversedBy && item.paymentStatus !== 'paid' && onUndo && <button className="ledger-action" onClick={() => onUndo(item.id)}>بازگردانی</button>}
+    {item.action === 'cashout' && item.paymentStatus === 'paid' && <span className="ledger-state paid">پرداخت‌شده</span>}
+  </div>)}</div>;
+}
 function EmptyState({ icon, title, text, button, onClick }: { icon: string; title: string; text: string; button?: string; onClick?: () => void }) { return <div className="empty-state"><span>{icon}</span><b>{title}</b><p>{text}</p>{button && onClick && <button className="soft-btn" onClick={onClick}><Plus size={17}/>{button}</button>}</div>; }
 function PageHeading({ title, subtitle, action, onAction }: { title: string; subtitle: string; action?: string; onAction?: () => void }) { return <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-dot"/> همراه رشد بچه‌ها</div><h1>{title}</h1><p>{subtitle}</p></div>{action && onAction && <button className="primary-btn" onClick={onAction}><Plus size={19}/>{action}</button>}</section>; }
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -528,6 +764,7 @@ function FormContent({ type, item, childrenList, onChild, onTask, onRoutine, onR
   const [points, setPoints] = useState(task?.points ?? routine?.points ?? reward?.points ?? 1);
   const [childId, setChildId] = useState(task?.childId ?? routine?.childId ?? childrenList[0]?.id ?? '');
   const [category, setCategory] = useState(task?.category ?? routine?.category ?? 'درس و گفت‌وگو');
+  const [weekDays, setWeekDays] = useState<number[]>(routine?.days ?? [0, 1, 2, 3, 4, 5, 6]);
   const [emoji, setEmoji] = useState(reward?.emoji ?? '🎁');
   const taskChildren = childrenList.filter(candidate => ageLabel(candidate.birthDate) !== 'نوزاد');
   const normalizedBirthDate = digitsToLatin(birthDate).replace(/\//g, '-').trim();
@@ -548,20 +785,31 @@ function FormContent({ type, item, childrenList, onChild, onTask, onRoutine, onR
       const icon = ageLabel(normalizedBirthDate).includes('نوزاد') ? '👶🏻' : child?.avatar ?? '🧒🏻';
       onChild({ name: name.trim(), birthDate: normalizedBirthDate, avatar: icon, color, photo: photo || undefined, interests: interests.trim() || undefined, note: note.trim() || undefined }, child?.id);
     } else if (type === 'task') onTask({ title: name.trim(), childId, points: Math.max(1, Math.round(points)), category }, task?.id);
-    else if (type === 'routine') onRoutine({ title: name.trim(), childId, points: Math.max(1, Math.round(points)), category }, routine?.id);
+    else if (type === 'routine') onRoutine({ title: name.trim(), childId, points: Math.max(1, Math.round(points)), category, days: weekDays }, routine?.id);
     else onReward(name.trim(), Math.max(1, Math.round(points)), emoji, reward?.id);
   };
   return <form className="form-content" onSubmit={submit}>
     {type === 'child' && <><p className="form-intro">پروفایل فرزند را با عکس، تاریخ تولد و چند علاقه‌مندی شخصی‌سازی کنید.</p><div className="child-photo-editor"><div className={`child-photo-preview ${color}`}>{photo ? <img src={photo} alt="پیش‌نمایش عکس فرزند"/> : <span>{child?.avatar ?? '🧒🏻'}</span>}</div><div className="child-photo-actions"><b>عکس پروفایل</b><small>عکس مربعی می‌شود و برای همگام‌سازی کم‌حجم ذخیره می‌شود.</small><label className="photo-select-btn"><FileText size={16}/>{photoLoading ? 'در حال آماده‌سازی…' : 'انتخاب عکس'}<input type="file" accept="image/*" disabled={photoLoading} onChange={event => { handlePhotoChange(event.target.files?.[0]); event.target.value = ''; }}/></label>{photo && <button type="button" className="remove-photo-btn" onClick={() => setPhoto('')}>حذف عکس</button>}{photoError && <small className="photo-error" role="alert">{photoError}</small>}</div></div><label>نام فرزند<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً آوا" maxLength={40} required/></label><div className="child-form-row"><label>تاریخ تولد شمسی<input inputMode="numeric" value={birthDate} onChange={event => setBirthDate(event.target.value)} placeholder="مثلاً ۱۴۰۵/۰۸/۱۲" required aria-invalid={birthDate.length > 0 && !birthDateValid}/></label><label>رنگ پروفایل<select value={color} onChange={event => setColor(event.target.value)}><option value="blue">آبی</option><option value="green">سبز</option><option value="pink">صورتی</option></select></label></div><small className="field-hint">روز / ماه / سال شمسی · نمونه: ۱۳۹۴/۰۱/۲۶{birthDate.length > 0 && !birthDateValid && <strong> · تاریخ را بررسی کنید</strong>}</small><label>علاقه‌مندی‌ها<input value={interests} onChange={event => setInterests(event.target.value)} placeholder="مثلاً فوتبال، نقاشی، کتاب" maxLength={80}/></label><label>یادداشت والدین <span className="optional-label">اختیاری</span><textarea value={note} onChange={event => setNote(event.target.value)} placeholder="نکته‌ای که در برنامه‌ریزی و تشویق فرزند کمک می‌کند" maxLength={240} rows={3}/></label></>}
     {type === 'task' && <><p className="form-intro">این کار فقط برای امروز ثبت می‌شود.</p><label>عنوان کار<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً مرتب کردن میز مطالعه" required/></label><ChildPicker value={childId} childrenList={taskChildren} onChange={setChildId} disabled={noChildren}/><CategoryPicker value={category} onChange={setCategory}/><PointsInput label="ستاره کار" value={points} onChange={setPoints}/></>}
-    {type === 'routine' && <><p className="form-intro">این برنامه هر روز برای فرزند انتخاب‌شده ساخته می‌شود و قابل ویرایش یا توقف است.</p><label>عنوان برنامه<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً حفظ پنج واژه‌ی انگلیسی" required/></label><ChildPicker value={childId} childrenList={taskChildren} onChange={setChildId} disabled={noChildren}/><CategoryPicker value={category} onChange={setCategory}/><PointsInput label="ستاره پس از تأیید روزانه" value={points} onChange={setPoints}/></>}
+    {type === 'routine' && <><p className="form-intro">این برنامه در روزهای انتخاب‌شده برای فرزند ساخته می‌شود و قابل ویرایش یا توقف است.</p><label>عنوان برنامه<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً حفظ پنج واژه‌ی انگلیسی" required/></label><ChildPicker value={childId} childrenList={taskChildren} onChange={setChildId} disabled={noChildren}/><CategoryPicker value={category} onChange={setCategory}/><WeekdayPicker value={weekDays} onChange={setWeekDays}/><PointsInput label="ستاره پس از تأیید روزانه" value={points} onChange={setPoints}/></>}
     {type === 'reward' && <><p className="form-intro">هزینه‌ی جایزه را با ستاره وارد کنید؛ مبلغ تومانی طبق نرخ تنظیم‌شده نمایش داده می‌شود.</p><label>نام جایزه<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً یک ساعت بازی" required/></label><label>شکلک جایزه<select value={emoji} onChange={event => setEmoji(event.target.value)}>{['🎁','🎮','🍦','🍰','🛝','📚','⚽','🎨','🍿','🚲','🧸','🌳'].map(value => <option key={value}>{value}</option>)}</select></label><PointsInput label="هزینه به ستاره" value={points} onChange={setPoints}/></>}
     {noChildren && <p className="form-warning">برای ثبت کار روزانه، فرزندی غیر از نوزاد باید در خانواده باشد.</p>}
-    <div className="form-actions"><button type="button" className="cancel-btn" onClick={onClose}>انصراف</button><button type="submit" className="primary-btn" disabled={noChildren || photoLoading || (type === 'child' && !birthDateValid)}><Plus size={18}/>{type === 'child' ? child ? 'ذخیره‌ی تغییرات' : 'افزودن فرزند' : type === 'task' ? task ? 'ذخیره‌ی تغییرات' : 'ثبت کار امروز' : type === 'routine' ? routine ? 'ذخیره‌ی برنامه' : 'افزودن به برنامه‌ی روزانه' : reward ? 'ذخیره‌ی جایزه' : 'ساخت جایزه'}</button></div>
+    <div className="form-actions"><button type="button" className="cancel-btn" onClick={onClose}>انصراف</button><button type="submit" className="primary-btn" disabled={noChildren || photoLoading || (type === 'child' && !birthDateValid) || (type === 'routine' && weekDays.length === 0)}><Plus size={18}/>{type === 'child' ? child ? 'ذخیره‌ی تغییرات' : 'افزودن فرزند' : type === 'task' ? task ? 'ذخیره‌ی تغییرات' : 'ثبت کار امروز' : type === 'routine' ? routine ? 'ذخیره‌ی برنامه' : 'افزودن به برنامه‌ی روزانه' : reward ? 'ذخیره‌ی جایزه' : 'ساخت جایزه'}</button></div>
   </form>;
+}
+function AdjustmentForm({ child, onAdjust, onClose }: { child?: Child; onAdjust: (childId: string, delta: number, reason: string) => void; onClose: () => void }) {
+  const [amount, setAmount] = useState(1);
+  const [direction, setDirection] = useState<1 | -1>(1);
+  const [reason, setReason] = useState('');
+  if (!child) return <div className="form-content"><p>پروفایل فرزند پیدا نشد.</p><button className="cancel-btn" onClick={onClose}>بستن</button></div>;
+  return <form className="form-content" onSubmit={event => { event.preventDefault(); onAdjust(child.id, amount * direction, reason); }}><p className="form-intro">هر اصلاح با دلیل در دفتر تراکنش ثبت می‌شود و قابل بازگردانی خواهد بود.</p><div className="adjust-current"><span>موجودی فعلی</span><b>{toFa(child.balance)} <Star size={16} fill="currentColor"/></b></div><label>نوع اصلاح<select value={direction} onChange={event => setDirection(Number(event.target.value) as 1 | -1)}><option value={1}>افزودن ستاره</option><option value={-1}>کم‌کردن ستاره</option></select></label><PointsInput label="تعداد ستاره" value={amount} onChange={setAmount}/><label>دلیل اصلاح<textarea value={reason} onChange={event => setReason(event.target.value)} placeholder="مثلاً پاداش تلاش ویژه" maxLength={120} rows={3} required/></label>{direction < 0 && amount > child.balance && <p className="cashout-warning">موجودی برای این کاهش کافی نیست.</p>}<div className="form-actions"><button type="button" className="cancel-btn" onClick={onClose}>انصراف</button><button type="submit" className="primary-btn" disabled={!Number.isSafeInteger(amount) || amount < 1 || !reason.trim() || (direction < 0 && amount > child.balance)}>ثبت اصلاح</button></div></form>;
 }
 function ChildPicker({ value, childrenList, onChange, disabled }: { value: string; childrenList: Child[]; onChange: (value: string) => void; disabled: boolean }) { return <label>برای کدام فرزند؟<select value={value} onChange={event => onChange(event.target.value)} disabled={disabled}>{childrenList.map(child => <option key={child.id} value={child.id}>{child.avatar} {child.name}</option>)}</select></label>; }
 function CategoryPicker({ value, onChange }: { value: string; onChange: (value: string) => void }) { return <label>دسته‌بندی<select value={value} onChange={event => onChange(event.target.value)}>{['درس و گفت‌وگو','زبان انگلیسی','قرآن','ورزش','خانه','خانواده','سلامتی','مسئولیت‌پذیری','سایر'].map(item => <option key={item}>{item}</option>)}</select></label>; }
+function WeekdayPicker({ value, onChange }: { value: number[]; onChange: (value: number[]) => void }) {
+  const toggle = (day: number) => onChange(value.includes(day) ? value.filter(item => item !== day) : [...value, day].sort());
+  return <fieldset className="weekday-picker"><legend>روزهای تکرار</legend><div>{WEEKDAYS.map((label, index) => <label key={label} className={value.includes(index) ? 'selected' : ''}><input type="checkbox" checked={value.includes(index)} onChange={() => toggle(index)}/>{label}</label>)}</div></fieldset>;
+}
 function PointsInput({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) { return <label>{label}<div className="number-input"><input type="number" min="1" max="100000" step="1" value={value} onChange={event => onChange(Number(event.target.value))}/><Star size={17} fill="currentColor"/></div></label>; }
 
 export default App;
