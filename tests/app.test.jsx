@@ -231,3 +231,71 @@ describe('local recovery', () => {
     expect(await screen.findByRole('navigation', { name: 'منوی اصلی' })).toBeTruthy();
   });
 });
+
+describe('supportive activities', () => {
+  it('creates, completes, reloads and reverses a no-star activity without changing the balance', async () => {
+    const initial = fixture();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
+    await saveParentPin('1234');
+    const view = render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    const nav = await screen.findByRole('navigation', { name: 'منوی اصلی' });
+    fireEvent.click(screen.getAllByRole('button', { name: 'تعریف کار' })[0]);
+    fireEvent.change(screen.getByLabelText('عنوان کار'), { target: { value: 'گفت‌وگوی مهربانانه' } });
+    expect(screen.getByLabelText('ستاره کار (صفر یعنی بدون جایزه)').value).toBe('0');
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت کار امروز' }));
+    await waitFor(() => expect(stored().tasks.some(item => item.title === 'گفت‌وگوی مهربانانه' && item.points === 0)).toBe(true));
+    fireEvent.click(within(nav).getByRole('button', { name: /کارها/ }));
+    const row = screen.getByText('گفت‌وگوی مهربانانه').closest('.task-row');
+    fireEvent.click(within(row).getByRole('button', { name: 'تأیید' }));
+    await waitFor(() => expect(stored().tasks.find(item => item.title === 'گفت‌وگوی مهربانانه').status).toBe('done'));
+    expect(stored().children[0].balance).toBe(10);
+    expect(stored().activity[0]).toMatchObject({ action: 'task-earn', delta: 0, kind: 'task' });
+    view.unmount();
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    const nav2 = await screen.findByRole('navigation', { name: 'منوی اصلی' });
+    fireEvent.click(within(nav2).getByRole('button', { name: 'گزارش' }));
+    fireEvent.click(screen.getByRole('button', { name: 'بازگردانی' }));
+    await waitFor(() => expect(stored().tasks.find(item => item.title === 'گفت‌وگوی مهربانانه').status).toBe('pending'));
+    expect(stored().children[0].balance).toBe(10);
+  });
+
+  it('adds a child without automatically assigning academic or religious routines', async () => {
+    const initial = fixture();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
+    await saveParentPin('1234');
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    const nav = await screen.findByRole('navigation', { name: 'منوی اصلی' });
+    fireEvent.click(within(nav).getByRole('button', { name: 'فرزندان' }));
+    fireEvent.click(screen.getByRole('button', { name: 'افزودن فرزند' }));
+    fireEvent.change(screen.getByLabelText('نام فرزند'), { target: { value: 'ندا' } });
+    fireEvent.change(screen.getByLabelText('تاریخ تولد شمسی'), { target: { value: '1400-01-01' } });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'افزودن فرزند' }));
+    await waitFor(() => expect(stored().children).toHaveLength(2));
+    expect(stored().routines).toEqual(initial.routines);
+    expect(stored().tasks).toEqual(initial.tasks);
+  });
+});
+
+describe('parenting guide', () => {
+  it('offers optional age-specific guidance without changing saved family data', async () => {
+    const data = fixture();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    await saveParentPin('1234');
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    await screen.findByText(/راهنمای رشد، اخلاق و معنویت/);
+    fireEvent.click(screen.getByText(/راهنمای رشد، اخلاق و معنویت/));
+    fireEvent.change(screen.getByLabelText('مرحلهٔ رشدی را انتخاب کنید'), { target: { value: 'early' } });
+    expect(screen.getByText(/برای نوزاد و کودک خردسال/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('مرحلهٔ رشدی را انتخاب کنید'), { target: { value: 'teen' } });
+    expect(screen.getByText(/دربارهٔ هدف، دلیل و حجم فعالیت با نوجوان/)).toBeTruthy();
+    expect(stored()).toEqual(data);
+  });
+});
