@@ -428,6 +428,22 @@ function App() {
     else setData(current => ({ ...current, tasks: [{ id: uid(), ...input, status: 'pending', date: todayLabel(), dayKey: todayKey() }, ...current.tasks] }));
     setToast(id ? 'کار ویرایش شد.' : 'کار تازه برای امروز ثبت شد.'); closeModal();
   };
+  const addActivityParts = (type: 'task' | 'routine', titles: string[], childId: string, category: string, points: number, days: number[]) => {
+    if (!titles.length || !childId || !Number.isSafeInteger(points) || points < 0 || points > 100000 || (type === 'routine' && !days.length)) return;
+    const existing = type === 'routine' ? data.routines.filter(item => item.childId === childId && item.active) : data.tasks.filter(item => item.childId === childId && item.dayKey === todayKey());
+    if (existing.some(item => titles.includes(item.title)) && !window.confirm('یک یا چند عنوان برای این فرزند از قبل وجود دارد. موارد جدید جداگانه اضافه شوند؟')) return;
+    const day = todayKey();
+    if (type === 'routine') {
+      const routines: Routine[] = titles.map(title => ({ id: uid(), title, childId, category, points, days: [...days], active: true }));
+      const dueToday = days.includes(jalaliWeekday());
+      setData(current => ({ ...current, routines: [...current.routines, ...routines], tasks: [...(dueToday ? routines.map(routine => routineTask(routine, day)) : []), ...current.tasks] }));
+    } else {
+      const tasks: Task[] = titles.map(title => ({ id: uid(), title, childId, category, points, status: 'pending', date: todayLabel(), dayKey: day }));
+      setData(current => ({ ...current, tasks: [...tasks, ...current.tasks] }));
+    }
+    setToast(`${toFa(titles.length)} فعالیت جداگانه اضافه شد.`);
+    closeModal();
+  };
   const removeTask = (task: Task) => {
     if (task.status === 'done') return;
     if (!window.confirm(`کار «${task.title}» حذف شود؟`)) return;
@@ -686,7 +702,7 @@ function App() {
       </div>
     </main>
     <nav className="mobile-bottom-nav">{navItems.slice(0, 5).map(({ label, icon: Icon }) => <button className={tab === label ? 'active' : ''} key={label} onClick={() => setPage(label)}><Icon size={22}/><span>{label}</span></button>)}</nav>
-    {modal && <Modal title={modal === 'child' ? (editing ? 'ویرایش اطلاعات فرزند' : 'افزودن فرزند') : modal === 'task' ? (editing ? 'ویرایش کار امروز' : 'تعریف کار یک‌باره') : modal === 'routine' ? (editing ? 'ویرایش برنامه‌ی روزانه' : 'افزودن برنامه‌ی روزانه') : modal === 'adjustment' ? 'اصلاح موجودی ستاره' : (editing ? 'ویرایش جایزه' : 'ساخت جایزه‌ی تازه')} onClose={closeModal}>{modal === 'adjustment' ? <AdjustmentForm child={editing as Child | undefined} onAdjust={adjustStars} onClose={closeModal}/> : <FormContent type={modal} item={editing} childrenList={data.children} onChild={saveChild} onTask={saveTask} onRoutine={saveRoutine} onReward={saveReward} onClose={closeModal}/>}</Modal>}
+    {modal && <Modal title={modal === 'child' ? (editing ? 'ویرایش اطلاعات فرزند' : 'افزودن فرزند') : modal === 'task' ? (editing ? 'ویرایش کار امروز' : 'تعریف کار یک‌باره') : modal === 'routine' ? (editing ? 'ویرایش برنامه‌ی روزانه' : 'افزودن برنامه‌ی روزانه') : modal === 'adjustment' ? 'اصلاح موجودی ستاره' : (editing ? 'ویرایش جایزه' : 'ساخت جایزه‌ی تازه')} onClose={closeModal}>{modal === 'adjustment' ? <AdjustmentForm child={editing as Child | undefined} onAdjust={adjustStars} onClose={closeModal}/> : <FormContent type={modal} item={editing} childrenList={data.children} onChild={saveChild} onTask={saveTask} onRoutine={saveRoutine} onParts={addActivityParts} onReward={saveReward} onClose={closeModal}/>}</Modal>}
     {cashoutOpen && <Modal title="تبدیل ستاره به پول نقد" onClose={() => setCashoutOpen(false)}><CashoutForm childrenList={data.children} rate={data.pointsToToman} onCashOut={cashOutStars} onClose={() => setCashoutOpen(false)}/></Modal>}
     {toast && <div className="toast" role="status"><span><Check size={18}/></span>{toast}<button onClick={() => setToast('')} aria-label="بستن"><X size={18}/></button></div>}
   </div>;
@@ -755,11 +771,12 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   useEffect(() => { const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey); }, [onClose]);
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-head"><div><span className="modal-mark"><Sparkles size={19}/></span><h2 id="modal-title">{title}</h2></div><button className="icon-btn" onClick={onClose} aria-label="بستن"><X size={21}/></button></div>{children}</div></div>;
 }
-function FormContent({ type, item, childrenList, onChild, onTask, onRoutine, onReward, onClose }: {
+function FormContent({ type, item, childrenList, onChild, onTask, onRoutine, onParts, onReward, onClose }: {
   type: Exclude<ModalType, null>; item?: Child | Task | Routine | Reward; childrenList: Child[];
   onChild: (input: Omit<Child, 'id' | 'balance'>, id?: string) => void;
   onTask: (input: Omit<Task, 'id' | 'status' | 'date' | 'dayKey' | 'routineId'>, id?: string) => void;
   onRoutine: (input: Omit<Routine, 'id' | 'active'>, id?: string) => void;
+  onParts: (type: 'task' | 'routine', titles: string[], childId: string, category: string, points: number, days: number[]) => void;
   onReward: (title: string, points: number, emoji: string, id?: string) => void;
   onClose: () => void;
 }) {
@@ -778,11 +795,15 @@ function FormContent({ type, item, childrenList, onChild, onTask, onRoutine, onR
   const [points, setPoints] = useState(task?.points ?? routine?.points ?? reward?.points ?? (type === 'reward' ? 1 : 0));
   const [childId, setChildId] = useState(task?.childId ?? routine?.childId ?? childrenList.find(candidate => ageLabel(candidate.birthDate) !== 'نوزاد')?.id ?? '');
   const [category, setCategory] = useState(task?.category ?? routine?.category ?? 'درس و گفت‌وگو');
+  const [selectedParts, setSelectedParts] = useState<string[]>([]);
+  const [detail, setDetail] = useState('');
   const [weekDays, setWeekDays] = useState<number[]>(routine?.days ?? [0, 1, 2, 3, 4, 5, 6]);
   const [emoji, setEmoji] = useState(reward?.emoji ?? '🎁');
   const taskChildren = childrenList.filter(candidate => ageLabel(candidate.birthDate) !== 'نوزاد');
   const normalizedBirthDate = digitsToLatin(birthDate).replace(/\//g, '-').trim();
   const birthDateValid = isValidJalaliDate(normalizedBirthDate);
+  const parts = category === 'نماز' ? ['نماز صبح', 'نماز ظهر', 'نماز عصر', 'نماز مغرب', 'نماز عشاء'] : category === 'قرآن' ? ['حفظ آیات جدید', 'مرور محفوظات', 'خواندن قرآن', 'گفت‌وگو دربارهٔ معنا'] : [];
+  const partsMode = !item && (type === 'task' || type === 'routine') && selectedParts.length > 0;
   const noChildren = (type === 'task' || type === 'routine') && taskChildren.length === 0;
   const handlePhotoChange = (file?: File) => {
     if (!file) return;
@@ -793,7 +814,11 @@ function FormContent({ type, item, childrenList, onChild, onTask, onRoutine, onR
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim() || (type !== 'child' && (!Number.isSafeInteger(points) || points < (type === 'reward' ? 1 : 0) || points > 100000))) return;
+    if ((!partsMode && !name.trim()) || (type !== 'child' && (!Number.isSafeInteger(points) || points < (type === 'reward' ? 1 : 0) || points > 100000))) return;
+    if (partsMode && (type === 'task' || type === 'routine')) {
+      onParts(type, selectedParts.map(part => detail.trim() ? `${part} — ${detail.trim()}` : part), childId, category, points, weekDays);
+      return;
+    }
     if (type === 'child') {
       if (!birthDateValid) return;
       const icon = ageLabel(normalizedBirthDate).includes('نوزاد') ? '👶🏻' : child?.avatar ?? '🧒🏻';
@@ -804,8 +829,8 @@ function FormContent({ type, item, childrenList, onChild, onTask, onRoutine, onR
   };
   return <form className="form-content" onSubmit={submit}>
     {type === 'child' && <><p className="form-intro">پروفایل فرزند را با عکس، تاریخ تولد و چند علاقه‌مندی شخصی‌سازی کنید.</p><div className="child-photo-editor"><div className={`child-photo-preview ${color}`}>{photo ? <img src={photo} alt="پیش‌نمایش عکس فرزند"/> : <span>{child?.avatar ?? '🧒🏻'}</span>}</div><div className="child-photo-actions"><b>عکس پروفایل</b><small>عکس مربعی می‌شود و برای همگام‌سازی کم‌حجم ذخیره می‌شود.</small><label className="photo-select-btn"><FileText size={16}/>{photoLoading ? 'در حال آماده‌سازی…' : 'انتخاب عکس'}<input type="file" accept="image/*" disabled={photoLoading} onChange={event => { handlePhotoChange(event.target.files?.[0]); event.target.value = ''; }}/></label>{photo && <button type="button" className="remove-photo-btn" onClick={() => setPhoto('')}>حذف عکس</button>}{photoError && <small className="photo-error" role="alert">{photoError}</small>}</div></div><label>نام فرزند<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً آوا" maxLength={40} required/></label><div className="child-form-row"><label>تاریخ تولد شمسی<input inputMode="numeric" value={birthDate} onChange={event => setBirthDate(event.target.value)} placeholder="مثلاً ۱۴۰۵/۰۸/۱۲" required aria-invalid={birthDate.length > 0 && !birthDateValid}/></label><label>رنگ پروفایل<select value={color} onChange={event => setColor(event.target.value)}><option value="blue">آبی</option><option value="green">سبز</option><option value="pink">صورتی</option></select></label></div><small className="field-hint">روز / ماه / سال شمسی · نمونه: ۱۳۹۴/۰۱/۲۶{birthDate.length > 0 && !birthDateValid && <strong> · تاریخ را بررسی کنید</strong>}</small><label>علاقه‌مندی‌ها<input value={interests} onChange={event => setInterests(event.target.value)} placeholder="مثلاً فوتبال، نقاشی، کتاب" maxLength={80}/></label><label>یادداشت والدین <span className="optional-label">اختیاری</span><textarea value={note} onChange={event => setNote(event.target.value)} placeholder="نکته‌ای که در برنامه‌ریزی و تشویق فرزند کمک می‌کند" maxLength={240} rows={3}/></label></>}
-    {type === 'task' && <><p className="form-intro">این کار فقط برای امروز ثبت می‌شود.</p><label>عنوان کار<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً مرتب کردن میز مطالعه" required/></label><ChildPicker value={childId} childrenList={taskChildren} onChange={setChildId} disabled={noChildren}/><CategoryPicker value={category} onChange={setCategory}/><PointsInput label="ستاره کار (صفر یعنی بدون جایزه)" value={points} min={0} onChange={setPoints}/><small className="field-hint">فعالیت بدون ستاره نیز ثبت می‌شود؛ ارتباط و گفت‌وگو مهم‌تر از امتیازند.</small></>}
-    {type === 'routine' && <><p className="form-intro">این برنامه در روزهای انتخاب‌شده برای فرزند ساخته می‌شود و قابل ویرایش یا توقف است.</p><label>عنوان برنامه<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً حفظ پنج واژه‌ی انگلیسی" required/></label><ChildPicker value={childId} childrenList={taskChildren} onChange={setChildId} disabled={noChildren}/><CategoryPicker value={category} onChange={setCategory}/><WeekdayPicker value={weekDays} onChange={setWeekDays}/><PointsInput label="ستاره پس از تأیید روزانه (صفر یعنی بدون جایزه)" value={points} min={0} onChange={setPoints}/><small className="field-hint">با فرزندتان هدفی کوتاه و قابل تغییر انتخاب کنید؛ استراحت و علاقهٔ او مهم است.</small></>}
+    {type === 'task' && <><p className="form-intro">این کار فقط برای امروز ثبت می‌شود.</p><label>عنوان کار<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً مرتب کردن میز مطالعه" required={!partsMode} disabled={partsMode}/></label><ChildPicker value={childId} childrenList={taskChildren} onChange={setChildId} disabled={noChildren}/><CategoryPicker value={category} onChange={value => { setCategory(value); setSelectedParts([]); setDetail(''); }}/>{!item && parts.length > 0 && <ActivityParts parts={parts} selected={selectedParts} setSelected={setSelectedParts} detail={detail} setDetail={setDetail}/>}<PointsInput label="ستاره کار (صفر یعنی بدون جایزه)" value={points} min={0} onChange={setPoints}/><small className="field-hint">فعالیت بدون ستاره نیز ثبت می‌شود؛ ارتباط و گفت‌وگو مهم‌تر از امتیازند.</small></>}
+    {type === 'routine' && <><p className="form-intro">این برنامه در روزهای انتخاب‌شده برای فرزند ساخته می‌شود و قابل ویرایش یا توقف است.</p><label>عنوان برنامه<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً حفظ پنج واژه‌ی انگلیسی" required={!partsMode} disabled={partsMode}/></label><ChildPicker value={childId} childrenList={taskChildren} onChange={setChildId} disabled={noChildren}/><CategoryPicker value={category} onChange={value => { setCategory(value); setSelectedParts([]); setDetail(''); }}/>{!item && parts.length > 0 && <ActivityParts parts={parts} selected={selectedParts} setSelected={setSelectedParts} detail={detail} setDetail={setDetail}/>}<WeekdayPicker value={weekDays} onChange={setWeekDays}/><PointsInput label="ستاره پس از تأیید روزانه (صفر یعنی بدون جایزه)" value={points} min={0} onChange={setPoints}/><small className="field-hint">با فرزندتان هدفی کوتاه و قابل تغییر انتخاب کنید؛ استراحت و علاقهٔ او مهم است.</small></>}
     {type === 'reward' && <><p className="form-intro">هزینه‌ی جایزه را با ستاره وارد کنید؛ مبلغ تومانی طبق نرخ تنظیم‌شده نمایش داده می‌شود.</p><label>نام جایزه<input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder="مثلاً یک ساعت بازی" required/></label><label>شکلک جایزه<select value={emoji} onChange={event => setEmoji(event.target.value)}>{['🎁','🎮','🍦','🍰','🛝','📚','⚽','🎨','🍿','🚲','🧸','🌳'].map(value => <option key={value}>{value}</option>)}</select></label><PointsInput label="هزینه به ستاره" value={points} onChange={setPoints}/></>}
     {noChildren && <p className="form-warning">برای ثبت کار روزانه، فرزندی غیر از نوزاد باید در خانواده باشد.</p>}
     <div className="form-actions"><button type="button" className="cancel-btn" onClick={onClose}>انصراف</button><button type="submit" className="primary-btn" disabled={noChildren || photoLoading || (type !== 'child' && (!Number.isSafeInteger(points) || points < (type === 'reward' ? 1 : 0) || points > 100000)) || (type === 'child' && !birthDateValid) || (type === 'routine' && weekDays.length === 0)}><Plus size={18}/>{type === 'child' ? child ? 'ذخیره‌ی تغییرات' : 'افزودن فرزند' : type === 'task' ? task ? 'ذخیره‌ی تغییرات' : 'ثبت کار امروز' : type === 'routine' ? routine ? 'ذخیره‌ی برنامه' : 'افزودن به برنامه‌ی روزانه' : reward ? 'ذخیره‌ی جایزه' : 'ساخت جایزه'}</button></div>
@@ -819,7 +844,10 @@ function AdjustmentForm({ child, onAdjust, onClose }: { child?: Child; onAdjust:
   return <form className="form-content" onSubmit={event => { event.preventDefault(); onAdjust(child.id, amount * direction, reason); }}><p className="form-intro">هر اصلاح با دلیل در دفتر تراکنش ثبت می‌شود و قابل بازگردانی خواهد بود.</p><div className="adjust-current"><span>موجودی فعلی</span><b>{toFa(child.balance)} <Star size={16} fill="currentColor"/></b></div><label>نوع اصلاح<select value={direction} onChange={event => setDirection(Number(event.target.value) as 1 | -1)}><option value={1}>افزودن ستاره</option><option value={-1}>کم‌کردن ستاره</option></select></label><PointsInput label="تعداد ستاره" value={amount} onChange={setAmount}/><label>دلیل اصلاح<textarea value={reason} onChange={event => setReason(event.target.value)} placeholder="مثلاً پاداش تلاش ویژه" maxLength={120} rows={3} required/></label>{direction < 0 && amount > child.balance && <p className="cashout-warning">موجودی برای این کاهش کافی نیست.</p>}<div className="form-actions"><button type="button" className="cancel-btn" onClick={onClose}>انصراف</button><button type="submit" className="primary-btn" disabled={!Number.isSafeInteger(amount) || amount < 1 || !reason.trim() || (direction < 0 && amount > child.balance)}>ثبت اصلاح</button></div></form>;
 }
 function ChildPicker({ value, childrenList, onChange, disabled }: { value: string; childrenList: Child[]; onChange: (value: string) => void; disabled: boolean }) { return <label>برای کدام فرزند؟<select value={value} onChange={event => onChange(event.target.value)} disabled={disabled}>{childrenList.map(child => <option key={child.id} value={child.id}>{child.avatar} {child.name}</option>)}</select></label>; }
-function CategoryPicker({ value, onChange }: { value: string; onChange: (value: string) => void }) { return <label>دسته‌بندی<select value={value} onChange={event => onChange(event.target.value)}>{['درس و گفت‌وگو','پژوهش و کنجکاوی','زبان انگلیسی','قرآن','گفت‌وگوی معنوی','مهربانی','ورزش','خانه','خانواده','سلامتی','مسئولیت‌پذیری','سایر'].map(item => <option key={item}>{item}</option>)}</select></label>; }
+function CategoryPicker({ value, onChange }: { value: string; onChange: (value: string) => void }) { return <label>دسته‌بندی<select value={value} onChange={event => onChange(event.target.value)}>{['درس و گفت‌وگو','پژوهش و کنجکاوی','زبان انگلیسی','نماز','قرآن','گفت‌وگوی معنوی','مهربانی','ورزش','خانه','خانواده','سلامتی','مسئولیت‌پذیری','سایر'].map(item => <option key={item}>{item}</option>)}</select></label>; }
+function ActivityParts({ parts, selected, setSelected, detail, setDetail }: { parts: string[]; selected: string[]; setSelected: (parts: string[]) => void; detail: string; setDetail: (detail: string) => void }) {
+  return <fieldset className="activity-parts"><legend>زیرمجموعه‌های اختیاری</legend><p>می‌توانید یک یا چند مورد را انتخاب کنید؛ هر مورد جداگانه ثبت و تأیید می‌شود. بدون انتخاب، عنوان دلخواه بالا ثبت می‌شود.</p><div>{parts.map(part => <label key={part}><input type="checkbox" checked={selected.includes(part)} onChange={() => setSelected(selected.includes(part) ? selected.filter(value => value !== part) : [...selected, part])}/>{part}</label>)}</div>{selected.length > 0 && <><label>جزئیات مشترک (اختیاری)<input value={detail} onChange={event => setDetail(event.target.value)} maxLength={100} placeholder="مثلاً سورهٔ توحید، آیات ۱ تا ۴"/></label><small className="field-hint">ستارهٔ واردشده به هر مورد جداگانه تعلق می‌گیرد؛ پس از ثبت، هر مورد را می‌توانید جداگانه ویرایش کنید. بدون فشار و متناسب با سن و انتخاب خانواده برنامه‌ریزی کنید.</small></>}</fieldset>;
+}
 function WeekdayPicker({ value, onChange }: { value: number[]; onChange: (value: number[]) => void }) {
   const toggle = (day: number) => onChange(value.includes(day) ? value.filter(item => item !== day) : [...value, day].sort());
   return <fieldset className="weekday-picker"><legend>روزهای تکرار</legend><div>{WEEKDAYS.map((label, index) => <label key={label} className={value.includes(index) ? 'selected' : ''}><input type="checkbox" checked={value.includes(index)} onChange={() => toggle(index)}/>{label}</label>)}</div></fieldset>;

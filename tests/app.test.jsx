@@ -299,3 +299,58 @@ describe('parenting guide', () => {
     expect(stored()).toEqual(data);
   });
 });
+
+describe('activity subcategories', () => {
+  async function openParent() {
+    const data = fixture();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    await saveParentPin('1234');
+    render(<App />);
+    fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+    const nav = await screen.findByRole('navigation', { name: 'منوی اصلی' });
+    return { data, nav };
+  }
+  it('creates separate prayer routines and approves one without completing the others', async () => {
+    const { data, nav } = await openParent();
+    fireEvent.click(within(nav).getByRole('button', { name: /کارها/ }));
+    fireEvent.click(screen.getAllByRole('button', { name: /افزودن برنامه/ })[0]);
+    fireEvent.change(screen.getByLabelText('دسته‌بندی'), { target: { value: 'نماز' } });
+    for (const title of ['نماز صبح', 'نماز ظهر', 'نماز عصر', 'نماز مغرب', 'نماز عشاء']) fireEvent.click(screen.getByRole('checkbox', { name: title }));
+    fireEvent.change(screen.getByLabelText('ستاره پس از تأیید روزانه (صفر یعنی بدون جایزه)'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'افزودن به برنامه‌ی روزانه' }));
+    await waitFor(() => expect(stored().routines).toHaveLength(data.routines.length + 5));
+    const created = stored().routines.filter(item => item.category === 'نماز');
+    expect(created.map(item => item.title)).toEqual(['نماز صبح', 'نماز ظهر', 'نماز عصر', 'نماز مغرب', 'نماز عشاء']);
+    expect(new Set(created.map(item => item.id)).size).toBe(5);
+    expect(stored().tasks.filter(item => created.some(r => r.id === item.routineId))).toHaveLength(5);
+    fireEvent.click(within(nav).getByRole('button', { name: /کارها/ }));
+    const row = screen.getAllByText('نماز صبح').map(node => node.closest('.task-row')).find(Boolean);
+    fireEvent.click(within(row).getByRole('button', { name: 'تأیید' }));
+    await waitFor(() => expect(stored().children[0].balance).toBe(12));
+    expect(stored().tasks.find(item => item.title === 'نماز صبح').status).toBe('done');
+    expect(stored().tasks.find(item => item.title === 'نماز ظهر').status).toBe('pending');
+  });
+  it('creates Quran parts with shared detail, warns about duplicates, and preserves previous data when cancelled', async () => {
+    const { nav } = await openParent();
+    fireEvent.click(screen.getAllByRole('button', { name: 'تعریف کار' })[0]);
+    fireEvent.change(screen.getByLabelText('دسته‌بندی'), { target: { value: 'قرآن' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'حفظ آیات جدید' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'مرور محفوظات' }));
+    fireEvent.change(screen.getByLabelText('جزئیات مشترک (اختیاری)'), { target: { value: 'سوره توحید' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت کار امروز' }));
+    await waitFor(() => expect(stored().tasks.some(item => item.title === 'حفظ آیات جدید — سوره توحید')).toBe(true));
+    expect(stored().tasks.some(item => item.title === 'مرور محفوظات — سوره توحید')).toBe(true);
+    const before = stored();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(within(nav).getByRole('button', { name: 'خانه' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'تعریف کار' })[0]);
+    fireEvent.change(screen.getByLabelText('دسته‌بندی'), { target: { value: 'قرآن' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'حفظ آیات جدید' }));
+    fireEvent.change(screen.getByLabelText('جزئیات مشترک (اختیاری)'), { target: { value: 'سوره توحید' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ثبت کار امروز' }));
+    expect(confirm).toHaveBeenCalled();
+    expect(stored()).toEqual(before);
+    confirm.mockRestore();
+  });
+});
