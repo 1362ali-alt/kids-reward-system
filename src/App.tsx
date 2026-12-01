@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import { App as NativeApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import type { CloudStatus, FamilyDocument, FamilyFirebaseConfig } from './cloud';
 import { createFamilyAccount, friendlyFirebaseError, loginFamilyAccount, logoutFamilyAccount, parseFirebaseConfig, readFirebaseConfig, storeFirebaseConfig, watchAuth, watchFamilyData, writeFamilyData } from './cloud';
 import CloudSettings from './CloudSettings';
@@ -12,7 +14,7 @@ import { sameSerializedJson } from './jsonEquality';
 import { saturdayFirstWeekday } from './weekdays';
 import type { FormEvent, ReactNode } from 'react';
 import {
-  Activity, Bell, CalendarDays, Check, CheckCircle2, ChevronLeft, CircleHelp, Cloud, CloudOff,
+  Activity, Bell, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleHelp, Cloud, CloudOff,
   Coins, Download, Dumbbell, FileText, Gift, Heart, House, Languages, LockKeyhole, Menu,
   Pencil, Plus, Search, Settings, ShieldCheck, Sparkles, Star, Target, Trash2,
   Trophy, Users, Wallet, X, BookOpen, BookMarked,
@@ -210,6 +212,7 @@ function App() {
   const [reminderMessage, setReminderMessage] = useState('');
   const [reminderBusy, setReminderBusy] = useState(false);
   const [tab, setTab] = useState<Tab>('خانه');
+  const pageHistory = useRef<Tab[]>([]);
   const [modal, setModal] = useState<ModalType>(null);
   const [cashoutOpen, setCashoutOpen] = useState(false);
   const [editing, setEditing] = useState<Child | Task | Routine | Reward | undefined>();
@@ -352,7 +355,46 @@ function App() {
   ];
   const openModal = (type: ModalType, item?: Child | Task | Routine | Reward) => { setEditing(item); setModal(type); };
   const closeModal = () => { setModal(null); setEditing(undefined); };
-  const setPage = (next: Tab) => { setTab(next); setMobileMenu(false); };
+  const setPage = (next: Tab) => {
+    if (next !== tab) { pageHistory.current = next === 'خانه' ? [] : [...pageHistory.current, tab].slice(-20); setTab(next); }
+    setMobileMenu(false);
+  };
+  const backHandler = useRef<(allowExit: boolean) => void>(() => {});
+  backHandler.current = (allowExit) => {
+    if (initial.error) {
+      if (recoveryUnlock) { setRecoveryUnlock(false); return; }
+    } else if (accessMode === 'kid') { setAccessMode('locked'); return; }
+    else if (accessMode === 'setup' && hasParentPin()) { if (window.confirm('از تغییر رمز صرف‌نظر شود؟')) setAccessMode('parent'); return; }
+    else if (accessMode === 'parent') {
+      if (cashoutOpen || modal) {
+        if (!window.confirm('از این صفحه خارج شوید؟ تغییرات ذخیره‌نشده از بین می‌روند.')) return;
+        if (cashoutOpen) setCashoutOpen(false); else closeModal();
+        return;
+      }
+      if (mobileMenu) { setMobileMenu(false); return; }
+      if (tab !== 'خانه' || pageHistory.current.length) {
+        const previous = pageHistory.current.pop() ?? 'خانه';
+        if (previous === 'خانه') pageHistory.current = [];
+        setTab(previous);
+        return;
+      }
+    }
+    if (allowExit && window.confirm('از برنامه خارج شوید؟')) void NativeApp.exitApp();
+  };
+  useEffect(() => {
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | undefined;
+    if (Capacitor.isNativePlatform()) {
+      void NativeApp.addListener('backButton', () => backHandler.current(true)).then(handle => {
+        if (disposed) void handle.remove(); else removeListener = () => handle.remove();
+      }).catch(() => setToast('فعال‌سازی دکمه بازگشت ممکن نشد.'));
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); backHandler.current(false); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => { disposed = true; if (removeListener) void removeListener(); window.removeEventListener('keydown', onKey); };
+  }, []);
 
   const approveTask = (task: Task) => {
     const child = data.children.find(item => item.id === task.childId);
@@ -690,7 +732,7 @@ function App() {
     </aside>
     {mobileMenu && <button aria-label="بستن منو" className="scrim" onClick={() => setMobileMenu(false)}/>}
     <main className="main-area">
-      <header className="topbar"><div className="topbar-main"><button className="icon-btn mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="باز کردن منو"><Menu size={23}/></button><div className="breadcrumbs"><span>خانواده‌ی ما</span><ChevronLeft size={15}/><b>{tab}</b></div><div className="top-actions"><span className="date-chip"><CalendarDays size={15}/>{todayLabel()}</span><button className="icon-btn lock-now" onClick={() => setAccessMode('locked')} aria-label="قفل صفحه والد" title="قفل صفحه والد"><LockKeyhole size={18}/></button><button className={`sync-chip ${cloudStatus}`} onClick={() => setPage('تنظیمات')} title="وضعیت همگام‌سازی">{cloudStatus === 'online' ? <Cloud size={16}/> : cloudStatus === 'connecting' ? <Cloud size={16}/> : <CloudOff size={16}/>}<span>{cloudStatus === 'online' ? 'همگام' : cloudStatus === 'connecting' ? 'در حال اتصال' : cloudStatus === 'error' ? 'خطای اتصال' : 'محلی'}</span></button><button className="icon-btn notification" aria-label="کارهای در انتظار" onClick={() => { setPage('کارها'); setToast(pending.length ? `${toFa(pending.length)} کار منتظر تأیید شماست.` : 'کار تأییدنشده‌ای برای امروز ندارید.'); }}><Bell size={20}/>{pending.length > 0 && <i/>}</button><div className="top-avatar">👨🏻</div></div></div><nav className="top-tabs" aria-label="منوی اصلی">{navItems.map(({ label, icon: Icon }) => <button key={label} className={tab === label ? 'active' : ''} onClick={() => setPage(label)}><Icon size={18}/><span>{label}</span></button>)}</nav></header>
+      <header className="topbar"><div className="topbar-main"><button className="icon-btn mobile-menu-btn" onClick={() => setMobileMenu(true)} aria-label="باز کردن منو"><Menu size={23}/></button>{tab !== 'خانه' && <button className="icon-btn page-back" onClick={() => backHandler.current(false)} aria-label="بازگشت به صفحه قبل" title="بازگشت به صفحه قبل"><ChevronRight size={20}/></button>}<div className="breadcrumbs"><span>خانواده‌ی ما</span><ChevronLeft size={15}/><b>{tab}</b></div><div className="top-actions"><span className="date-chip"><CalendarDays size={15}/>{todayLabel()}</span><button className="icon-btn lock-now" onClick={() => setAccessMode('locked')} aria-label="قفل صفحه والد" title="قفل صفحه والد"><LockKeyhole size={18}/></button><button className={`sync-chip ${cloudStatus}`} onClick={() => setPage('تنظیمات')} title="وضعیت همگام‌سازی">{cloudStatus === 'online' ? <Cloud size={16}/> : cloudStatus === 'connecting' ? <Cloud size={16}/> : <CloudOff size={16}/>}<span>{cloudStatus === 'online' ? 'همگام' : cloudStatus === 'connecting' ? 'در حال اتصال' : cloudStatus === 'error' ? 'خطای اتصال' : 'محلی'}</span></button><button className="icon-btn notification" aria-label="کارهای در انتظار" onClick={() => { setPage('کارها'); setToast(pending.length ? `${toFa(pending.length)} کار منتظر تأیید شماست.` : 'کار تأییدنشده‌ای برای امروز ندارید.'); }}><Bell size={20}/>{pending.length > 0 && <i/>}</button><div className="top-avatar">👨🏻</div></div></div><nav className="top-tabs" aria-label="منوی اصلی">{navItems.map(({ label, icon: Icon }) => <button key={label} className={tab === label ? 'active' : ''} onClick={() => setPage(label)}><Icon size={18}/><span>{label}</span></button>)}</nav></header>
       <div className="page-content">
         {tab === 'خانه' && dashboard}
         {tab === 'فرزندان' && <><PageHeading title="فرزندان خانواده" subtitle="نام، تاریخ تولد و ستاره هر فرزند را هر زمان تغییر دهید." action="افزودن فرزند" onAction={() => openModal('child')}/><section className="children-cards">{data.children.map(child => <ChildProfile key={child.id} child={child} pointsToToman={data.pointsToToman} tasks={data.tasks} onEdit={() => openModal('child', child)} onDelete={() => removeChild(child)} onAdjust={() => openModal('adjustment', child)} onTasks={() => { setSelectedChild(child.id); setPage('کارها'); }}/>) }<button className="add-child-card" onClick={() => openModal('child')}><span><Plus size={24}/></span><b>افزودن فرزند</b><small>پروفایل تازه بسازید</small></button></section><section className="panel family-note"><ShieldCheck size={23}/><div><b>حریم خصوصی خانواده</b><p>اطلاعات به‌صورت محلی روی همین دستگاه ذخیره می‌شود. از بخش تنظیمات نسخه‌ی پشتیبان بگیرید.</p></div></section></>}
