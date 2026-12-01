@@ -3,7 +3,7 @@ import type { User } from 'firebase/auth';
 import { App as NativeApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import type { CloudStatus, FamilyDocument, FamilyFirebaseConfig } from './cloud';
-import { createFamilyAccount, friendlyFirebaseError, loginFamilyAccount, logoutFamilyAccount, parseFirebaseConfig, readFirebaseConfig, storeFirebaseConfig, watchAuth, watchFamilyData, writeFamilyData } from './cloud';
+import { createFamilyAccount, friendlyFirebaseError, loginFamilyAccount, logoutFamilyAccount, readFirebaseConfig, storeFirebaseConfig, watchAuth, watchFamilyData, writeFamilyData } from './cloud';
 import CloudSettings from './CloudSettings';
 import CashoutForm from './CashoutForm';
 import AccessGate from './AccessGate';
@@ -12,6 +12,7 @@ import { hasParentPin } from './parentAccess';
 import { configureDailyReminder } from './reminders';
 import { sameSerializedJson } from './jsonEquality';
 import { saturdayFirstWeekday } from './weekdays';
+import { saveBackup } from './backup';
 import type { FormEvent, ReactNode } from 'react';
 import {
   Activity, Bell, CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleHelp, Cloud, CloudOff,
@@ -192,6 +193,8 @@ function App() {
   const [data, setData] = useState<AppData>(initial.data);
   const [firebaseConfig, setFirebaseConfig] = useState<FamilyFirebaseConfig | null>(readFirebaseConfig);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const cloudUserRef = useRef<User | null>(null);
+  cloudUserRef.current = cloudUser;
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>(readFirebaseConfig() ? 'signed-out' : 'unconfigured');
   const [cloudMessage, setCloudMessage] = useState('');
   const [cloudReady, setCloudReady] = useState(false);
@@ -207,6 +210,7 @@ function App() {
   const [recoveryAuthorized, setRecoveryAuthorized] = useState(() => !hasParentPin());
   const [recoveryUnlock, setRecoveryUnlock] = useState(false);
   const [recoveryError, setRecoveryError] = useState('');
+  const [backupBusy, setBackupBusy] = useState(false);
   const [activeKidId, setActiveKidId] = useState('');
   const [reminderPreferences, setReminderPreferences] = useState(readReminderPreferences);
   const [reminderMessage, setReminderMessage] = useState('');
@@ -662,26 +666,38 @@ function App() {
       }
     } finally { setReminderBusy(false); }
   };
-  const exportData = () => {
-    const blob = new Blob([JSON.stringify({ format: 'setareh-family-backup-v1', data, firebaseConfig }, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a'); link.href = url; link.download = 'setareh-backup.json'; link.click(); URL.revokeObjectURL(url);
-    setToast('نسخه‌ی پشتیبان دریافت شد.');
+  const exportData = async (rawRecovery = false) => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    try {
+      const text = rawRecovery ? localStorage.getItem(STORAGE_KEY) : JSON.stringify({ format: 'setareh-family-backup-v1', data, firebaseConfig }, null, 2);
+      if (text === null) throw new Error('missing data');
+      const result = await saveBackup(rawRecovery ? 'setareh-recovery.json' : 'setareh-backup.json', text);
+      const message = result === 'saved' ? 'فایل ذخیره شد؛ محل ذخیره را بررسی و یک نسخه امن نگهداری کنید.' : result === 'cancelled' ? 'ذخیره فایل لغو شد؛ هیچ پشتیبانی ذخیره نشد.' : 'دانلود آغاز شد؛ ذخیره شدن فایل را در مرورگر بررسی کنید.';
+      if (rawRecovery) setRecoveryError(message); else setToast(message);
+    } catch {
+      const message = 'ذخیره پشتیبان انجام نشد؛ فضای دستگاه و محل ذخیره را بررسی و دوباره تلاش کنید.';
+      if (rawRecovery) setRecoveryError(message); else setToast(message);
+    } finally { setBackupBusy(false); }
   };
   const importData = async (file?: File) => {
     if (!file) return;
+    if (cloudUserRef.current) { setToast('پیش از بازیابی، از حساب ابری خارج شوید تا داده ابری تغییر نکند.'); return; }
+    let imported: AppData;
     try {
-      const backup = JSON.parse(await file.text()) as { data?: AppData; firebaseConfig?: FamilyFirebaseConfig } & Partial<AppData>;
-      const imported = (backup.data ?? backup) as AppData;
-      const importedConfig = backup.firebaseConfig ? parseFirebaseConfig(JSON.stringify(backup.firebaseConfig)) : null;
-      if (!validAppData(imported)) throw new Error('invalid file');
-      if (!window.confirm('اطلاعات فعلی با نسخه‌ی پشتیبان جایگزین شود؟')) return;
-      const day = todayKey();
-      const tasks = imported.dayKey === day ? imported.tasks : rolloverTasks(imported.tasks, imported.routines, day);
-      setData({ ...freshData(), ...imported, requests: imported.requests ?? [], tasks, pointsToToman: Number(imported.pointsToToman) || 1000, dayKey: day });
-      if (importedConfig) { storeFirebaseConfig(importedConfig); setFirebaseConfig(importedConfig); }
-      setToast(importedConfig ? 'نسخه‌ی پشتیبان و تنظیمات Firebase بازیابی شد؛ حالا وارد حساب خانواده شوید.' : 'نسخه‌ی پشتیبان بازیابی شد.');
-    } catch { setToast('فایل پشتیبان معتبر نیست.'); }
+      const backup: unknown = JSON.parse(await file.text());
+      const candidate = isRecord(backup) && 'data' in backup ? backup.data : backup;
+      if (!validAppData(candidate)) throw new Error('invalid file');
+      imported = candidate;
+    } catch { setToast('فایل پشتیبان معتبر نیست؛ اطلاعات فعلی تغییر نکرد.'); return; }
+    if (cloudUserRef.current) { setToast('پیش از بازیابی، از حساب ابری خارج شوید تا داده ابری تغییر نکند.'); return; }
+    if (!window.confirm('اطلاعات فعلی با نسخه پشتیبان جایگزین شود؟ ابتدا از اطلاعات کنونی پشتیبان بگیرید. تنظیمات ابری تغییر نمی‌کند.')) return;
+    const day = todayKey();
+    const restored = { ...imported, requests: imported.requests ?? [], tasks: imported.dayKey === day ? imported.tasks : rolloverTasks(imported.tasks, imported.routines, day), dayKey: day };
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(restored)); }
+    catch { setToast('ذخیره پشتیبان روی دستگاه ممکن نشد؛ اطلاعات فعلی تغییر نکرد.'); return; }
+    setData(restored);
+    setToast('اطلاعات بازیابی شد؛ تنظیمات حساب ابری تغییر نکرد.');
   };
 
   const recoverLocalBackup = async (file?: File) => {
@@ -706,7 +722,7 @@ function App() {
   };
 
   if (initial.error && recoveryUnlock) return <AccessGate mode="locked" childrenList={[]} onUnlocked={() => { setRecoveryAuthorized(true); setRecoveryUnlock(false); }} onKidMode={() => {}}/>;
-  if (initial.error) return <main className="access-screen" dir="rtl"><section className="access-card"><h1>اطلاعات دستگاه خوانده نشد</h1><p>برای جلوگیری از حذف اطلاعات، ذخیره‌سازی و همگام‌سازی متوقف شد. ابتدا اطلاعات اصلی را دانلود کنید؛ سپس می‌توانید یک پشتیبان معتبر را جایگزین کنید.</p><button className="primary-btn" onClick={() => { try { const raw = localStorage.getItem(STORAGE_KEY); if (raw === null) return; const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = 'setareh-recovery.json'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); } catch { setRecoveryError('دسترسی به اطلاعات دستگاه ممکن نیست.'); } }}>دانلود اطلاعات اصلی</button>{recoveryAuthorized ? <label className="recovery-import">بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void recoverLocalBackup(event.target.files?.[0]); event.target.value = ''; }}/></label> : <button className="soft-btn recovery-unlock" onClick={() => setRecoveryUnlock(true)}>ورود والد برای بازیابی</button>}<p>در این مرحله تنظیمات حساب ابری تغییر نمی‌کند.</p>{recoveryError && <p role="alert">{recoveryError}</p>}</section></main>;
+  if (initial.error) return <main className="access-screen" dir="rtl"><section className="access-card"><h1>اطلاعات دستگاه خوانده نشد</h1><p>برای جلوگیری از حذف اطلاعات، ذخیره‌سازی و همگام‌سازی متوقف شد. ابتدا اطلاعات اصلی را دانلود کنید؛ سپس می‌توانید یک پشتیبان معتبر را جایگزین کنید.</p><button className="primary-btn" disabled={backupBusy} onClick={() => void exportData(true)}>{backupBusy ? 'در حال ذخیره…' : 'ذخیره اطلاعات اصلی'}</button>{recoveryAuthorized ? <label className="recovery-import">بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void recoverLocalBackup(event.target.files?.[0]); event.target.value = ''; }}/></label> : <button className="soft-btn recovery-unlock" onClick={() => setRecoveryUnlock(true)}>ورود والد برای بازیابی</button>}<p>در این مرحله تنظیمات حساب ابری تغییر نمی‌کند.</p>{recoveryError && <p role="alert">{recoveryError}</p>}</section></main>;
   if (accessMode === 'setup' || accessMode === 'locked') return <AccessGate mode={accessMode} childrenList={data.children} onUnlocked={() => setAccessMode('parent')} onKidMode={childId => { setActiveKidId(childId); setAccessMode('kid'); }}/>
   if (accessMode === 'kid') return <KidMode child={data.children.find(child => child.id === activeKidId)} tasks={data.tasks} rewards={data.rewards} requests={data.requests ?? []} rate={data.pointsToToman} onSubmitTask={submitTaskForApproval} onRequestReward={requestReward} onExit={() => setAccessMode('locked')}/>;
 
@@ -739,7 +755,7 @@ function App() {
         {tab === 'کارها' && <><PageHeading title="کارها و برنامه‌ی روزانه" subtitle="برنامه‌های هرروزه، کارهای امروز و ستاره قابل ویرایش‌اند." action="تعریف کار یک‌باره" onAction={() => openModal('task')}/><section className="panel routines-panel"><div className="section-head"><div><h3><CalendarDays size={19}/> برنامه‌های تکرارشونده</h3><p>کارهای فعال هر روز خودکار برای فرزندها ساخته می‌شوند.</p></div><button className="primary-btn compact-btn" onClick={() => openModal('routine')}><Plus size={17}/> افزودن برنامه</button></div><div className="routine-list">{data.routines.map(routine => <RoutineRow key={routine.id} routine={routine} child={data.children.find(child => child.id === routine.childId)} rate={data.pointsToToman} onEdit={() => openModal('routine', routine)} onDelete={() => removeRoutine(routine)} onToggle={() => toggleRoutine(routine)}/>)}</div>{!data.routines.length && <EmptyState icon="📅" title="برنامه‌ی روزانه‌ای ندارید" text="یک برنامه‌ی تکرارشونده اضافه کنید؛ مثل تمرین زبان یا ورزش روزانه." button="افزودن برنامه" onClick={() => openModal('routine')}/>}</section><section className="panel list-page"><div className="section-head list-title"><div><h3>فهرست کارها</h3><p>تأیید والد ستاره را به کیف پول اضافه می‌کند.</p></div><span className="history-badge">{toFa(filteredTasks.length)} کار</span></div><div className="filter-bar"><div className="search-box"><Search size={19}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="جست‌وجوی عنوان کار..."/></div><select value={selectedChild} onChange={event => setSelectedChild(event.target.value)} aria-label="فیلتر فرزند"><option value="all">همه‌ی فرزندان</option>{data.children.map(child => <option value={child.id} key={child.id}>{child.name}</option>)}</select><button className="soft-btn today-filter" onClick={() => setShowTaskHistory(value => !value)}>{showTaskHistory ? 'فقط امروز' : 'نمایش تاریخچه'}</button></div><div className="task-list full-task-list">{filteredTasks.map(task => <TaskRow key={task.id} task={task} child={data.children.find(child => child.id === task.childId)} onApprove={() => approveTask(task)} onEdit={() => openModal(task.routineId ? 'routine' : 'task', task.routineId ? data.routines.find(routine => routine.id === task.routineId) : task)} onDelete={() => removeTask(task)} rate={data.pointsToToman}/>)}</div>{!filteredTasks.length && <EmptyState icon="📝" title="کاری پیدا نشد" text="جست‌وجوی دیگری انجام دهید یا کار تازه‌ای ثبت کنید." button="تعریف کار" onClick={() => openModal('task')}/>}</section></>}
         {tab === 'جایزه‌ها' && <><PageHeading title="فروشگاه جایزه‌ها" subtitle="هزینه‌ی هر جایزه را متناسب با ارزش ستاره‌ها تنظیم کنید." action="افزودن جایزه" onAction={() => openModal('reward')}/><div className="redeem-hint"><Sparkles size={19}/><span>هر ستاره فعلاً معادل {toFa(data.pointsToToman)} تومان است.</span><button className="text-link" onClick={() => setPage('تنظیمات')}>تغییر نرخ <ChevronLeft size={16}/></button><span className="hint-stars">{toFa(totalPoints)} <Star size={16} fill="currentColor"/></span><button className="cashout-trigger" onClick={() => setCashoutOpen(true)}><Wallet size={18}/> تبدیل ستاره به پول نقد</button></div><PendingRewardRequests requests={data.requests ?? []} childrenList={data.children} onApprove={approveRewardRequest} onDecline={declineRewardRequest}/><section className="reward-grid">{data.rewards.map(reward => <RewardCard key={reward.id} reward={reward} childrenList={data.children} onRedeem={redeemReward} onEdit={() => openModal('reward', reward)} onDelete={() => removeReward(reward)} rate={data.pointsToToman}/>) }<button className="add-reward-card" onClick={() => openModal('reward')}><span><Plus size={24}/></span><b>جایزه‌ی تازه</b><small>یک انگیزه‌ی دوست‌داشتنی بسازید</small></button></section></>}
         {tab === 'گزارش' && <><PageHeading title="گزارش خانواده" subtitle="موجودی، تلاش‌ها و ارزش تومانی ستاره‌های خانواده."/><div className="report-summary"><StatCard icon={<CheckCircle2/>} label="کارهای تأییدشده‌ی امروز" value={toFa(finished.length)} note="از برنامه‌ی امروز" tone="green"/><StatCard icon={<Wallet/>} label="موجودی ستاره‌ها" value={toFa(totalPoints)} note={toman(totalPoints, data.pointsToToman)} tone="amber"/><StatCard icon={<Gift/>} label="جایزه‌های دریافت‌شده" value={toFa(data.activity.filter(item => item.kind === 'spend' && item.money === undefined).length)} note="لحظه‌های شیرین" tone="violet"/></div><TrendChart points={reportPoints} range={reportRange} onRangeChange={setReportRange}/><section className="panel report-panel"><div className="section-head"><div><h3>تاریخچه‌ی خانواده</h3><p>همه‌ی ستاره‌ها و تلاش‌ها در یک نگاه.</p></div><span className="history-badge"><Activity size={17}/>{toFa(data.activity.length)} رویداد</span></div><ActivityList items={data.activity} onUndo={undoActivity} onMarkPaid={markCashoutPaid}/>{!data.activity.length && <EmptyState icon="✨" title="هنوز گزارشی نداریم" text="با ثبت اولین کار، اینجا پر از خبرهای خوب می‌شود."/>}</section></>}
-        {tab === 'تنظیمات' && <><PageHeading title="تنظیمات و پشتیبان" subtitle="نرخ جایزه، همگام‌سازی گوشی‌ها و پشتیبان را مدیریت کنید."/><CloudSettings config={firebaseConfig} status={cloudStatus} user={cloudUser} message={cloudMessage} canUseCloudData={canUseCloudData} cloudWritePending={cloudWritePending} onUseCloudData={useCloudData} onSaveConfig={saveCloudConfiguration} onRegister={registerCloudAccount} onLogin={loginCloudAccount} onLogout={logoutCloudAccount}/><section className="panel parent-security-card"><span><ShieldCheck size={20}/></span><div><b>قفل والدین</b><small>رمز این دستگاه را تغییر دهید؛ برای گوشی دیگر باید جداگانه رمز تعیین شود.</small></div><button className="soft-btn" onClick={() => setAccessMode('setup')}><LockKeyhole size={16}/>تغییر رمز والد</button></section><section className="panel reminder-card"><div className="reminder-symbol"><Bell size={20}/></div><div className="reminder-copy"><b>یادآوری روی گوشی</b><small>اعلان محلی روزانه برای بررسی کارها؛ پس از اجازه‌ی اعلان در Android.</small></div><label className="reminder-enable"><input type="checkbox" disabled={reminderBusy} checked={reminderPreferences.enabled} onChange={event => setReminderPreferences(current => ({ ...current, enabled: event.target.checked }))}/>فعال</label><label className="reminder-time">زمان<input type="time" disabled={reminderBusy} value={reminderPreferences.time} onChange={event => setReminderPreferences(current => ({ ...current, time: event.target.value }))}/></label><button className="soft-btn" disabled={reminderBusy} onClick={() => void saveReminderSettings()}>{reminderBusy ? 'در حال ذخیره…' : 'ذخیره‌ی یادآور'}</button>{reminderMessage && <p className="reminder-message" role="status">{reminderMessage}</p>}</section><div className="settings-grid"><section className="panel setting-card"><div className="setting-icon green"><Coins size={23}/></div><h3>ارزش هر ستاره</h3><p>به‌ازای هر ستاره، چند تومان جایزه در نظر گرفته شود؟</p><label className="settings-rate-label">تومان برای هر ستاره<div className="number-input"><input type="number" min="1" max="10000000" step="1" value={data.pointsToToman} onChange={event => { const rate = Number(event.target.value); if (Number.isSafeInteger(rate) && rate > 0 && rate <= 10000000) setData(current => ({ ...current, pointsToToman: rate })); }}/><span>تومان</span></div></label><div className="setting-example"><span>مثال: ۱۰ ستاره برابر است با</span><b>{toman(10, data.pointsToToman)}</b></div></section><section className="panel setting-card"><div className="setting-icon violet"><Download size={22}/></div><h3>پشتیبان‌گیری</h3><p>نسخه‌ی پشتیبان را نگه دارید تا اطلاعات بچه‌ها، کارها و ستاره‌ها محفوظ بماند.</p><button className="primary-btn" onClick={exportData}><Download size={18}/> دریافت فایل پشتیبان</button><label className="import-label"><FileText size={17}/> بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void importData(event.target.files?.[0]); event.target.value = ''; }}/></label></section></div><section className="panel family-note"><ShieldCheck size={23}/><div><b>همگام‌سازی در دستگاه‌های خانواده</b><p>همگام‌سازی تغییرات هم‌زمان یا آفلاین هنوز ایمن و آزموده نشده است؛ پیش از اتصال از داده‌ها پشتیبان بگیرید.</p></div></section></>}
+        {tab === 'تنظیمات' && <><PageHeading title="تنظیمات و پشتیبان" subtitle="نرخ جایزه، همگام‌سازی گوشی‌ها و پشتیبان را مدیریت کنید."/><CloudSettings config={firebaseConfig} status={cloudStatus} user={cloudUser} message={cloudMessage} canUseCloudData={canUseCloudData} cloudWritePending={cloudWritePending} onUseCloudData={useCloudData} onSaveConfig={saveCloudConfiguration} onRegister={registerCloudAccount} onLogin={loginCloudAccount} onLogout={logoutCloudAccount}/><section className="panel parent-security-card"><span><ShieldCheck size={20}/></span><div><b>قفل والدین</b><small>رمز این دستگاه را تغییر دهید؛ برای گوشی دیگر باید جداگانه رمز تعیین شود.</small></div><button className="soft-btn" onClick={() => setAccessMode('setup')}><LockKeyhole size={16}/>تغییر رمز والد</button></section><section className="panel reminder-card"><div className="reminder-symbol"><Bell size={20}/></div><div className="reminder-copy"><b>یادآوری روی گوشی</b><small>اعلان محلی روزانه برای بررسی کارها؛ پس از اجازه‌ی اعلان در Android.</small></div><label className="reminder-enable"><input type="checkbox" disabled={reminderBusy} checked={reminderPreferences.enabled} onChange={event => setReminderPreferences(current => ({ ...current, enabled: event.target.checked }))}/>فعال</label><label className="reminder-time">زمان<input type="time" disabled={reminderBusy} value={reminderPreferences.time} onChange={event => setReminderPreferences(current => ({ ...current, time: event.target.value }))}/></label><button className="soft-btn" disabled={reminderBusy} onClick={() => void saveReminderSettings()}>{reminderBusy ? 'در حال ذخیره…' : 'ذخیره‌ی یادآور'}</button>{reminderMessage && <p className="reminder-message" role="status">{reminderMessage}</p>}</section><div className="settings-grid"><section className="panel setting-card"><div className="setting-icon green"><Coins size={23}/></div><h3>ارزش هر ستاره</h3><p>به‌ازای هر ستاره، چند تومان جایزه در نظر گرفته شود؟</p><label className="settings-rate-label">تومان برای هر ستاره<div className="number-input"><input type="number" min="1" max="10000000" step="1" value={data.pointsToToman} onChange={event => { const rate = Number(event.target.value); if (Number.isSafeInteger(rate) && rate > 0 && rate <= 10000000) setData(current => ({ ...current, pointsToToman: rate })); }}/><span>تومان</span></div></label><div className="setting-example"><span>مثال: ۱۰ ستاره برابر است با</span><b>{toman(10, data.pointsToToman)}</b></div></section><section className="panel setting-card"><div className="setting-icon violet"><Download size={22}/></div><h3>پشتیبان‌گیری</h3><p>نسخه‌ی پشتیبان را نگه دارید تا اطلاعات بچه‌ها، کارها و ستاره‌ها محفوظ بماند.</p><button className="primary-btn" disabled={backupBusy} onClick={() => void exportData()}><Download size={18}/>{backupBusy ? 'در حال ذخیره…' : 'دریافت فایل پشتیبان'}</button><p>در اندروید محل ذخیره را انتخاب کنید و فایل را در جای امن نگه دارید. برای بازیابی ابتدا از حساب ابری خارج شوید.</p><label className="import-label"><FileText size={17}/> بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void importData(event.target.files?.[0]); event.target.value = ''; }}/></label></section></div><section className="panel family-note"><ShieldCheck size={23}/><div><b>همگام‌سازی در دستگاه‌های خانواده</b><p>همگام‌سازی تغییرات هم‌زمان یا آفلاین هنوز ایمن و آزموده نشده است؛ پیش از اتصال از داده‌ها پشتیبان بگیرید.</p></div></section></>}
         <footer className="footer"><span>ساخته‌شده با <Heart size={14} fill="currentColor"/> برای روزهای بهتر خانواده</span><span>ستاره · نسخه‌ی ۲.۰</span></footer>
       </div>
     </main>

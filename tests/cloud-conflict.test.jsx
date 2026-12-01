@@ -95,3 +95,18 @@ it('does not treat a different map key order as a cloud conflict', async () => {
   expect(screen.queryByRole('button', { name: 'استفاده از نسخهٔ ابری در این دستگاه' })).toBeNull();
   expect(JSON.parse(localStorage.getItem(key)).children[0].name).toBe('آوا');
 });
+
+it('does not restore a backup while signed into the cloud', async () => {
+  const local = family('آوا'); localStorage.setItem(key, JSON.stringify(local)); await saveParentPin('1234');
+  render(<App />);
+  await waitFor(() => expect(cloud.onData).toBeTypeOf('function'));
+  fireEvent.change(screen.getByLabelText('رمز والد'), { target: { value: '1234' } });
+  fireEvent.click(screen.getByRole('button', { name: 'ورود به حالت والد' }));
+  const nav = await screen.findByRole('navigation', { name: 'منوی اصلی' });
+  fireEvent.click(within(nav).getByRole('button', { name: 'تنظیمات' }));
+  const input = screen.getByLabelText('بازیابی از فایل پشتیبان');
+  fireEvent.change(input, { target: { files: [{name:'backup.json', text: async () => JSON.stringify(family('نسخه دیگر'))}] } });
+  expect(await screen.findByText(/پیش از بازیابی، از حساب ابری خارج شوید/)).toBeTruthy();
+  expect(JSON.parse(localStorage.getItem(key))).toEqual(local);
+  expect(cloud.writes).not.toHaveBeenCalled();
+});
