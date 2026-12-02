@@ -46,3 +46,19 @@ it('does not replace data when writing restored data fails', async () => {
   await screen.findByText(/ذخیره پشتیبان روی دستگاه ممکن نشد/);
   expect(localStorage.getItem(key)).toBe(old);
 });
+
+it('round-trips Quran journal data and rejects invalid ranges without replacing the family', async () => {
+  const save = vi.spyOn(backup,'saveBackup').mockResolvedValue('saved');
+  await enter();
+  const entry = {id:'q', childId:'c', kind:'listen', surah:'حمد', from:1, to:7, dayKey:day(), note:''};
+  const valid = {...family('مریم'),quranEntries:[entry]};
+  const input = screen.getByLabelText('بازیابی از فایل پشتیبان');
+  fireEvent.change(input,{target:{files:[file(JSON.stringify(valid))]}});
+  await waitFor(() => expect(JSON.parse(localStorage.getItem(key)).quranEntries).toEqual([entry]));
+  fireEvent.click(screen.getByRole('button',{name:'دریافت فایل پشتیبان'}));
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  expect(JSON.parse(save.mock.calls[0][1]).data.quranEntries).toEqual([entry]);
+  fireEvent.change(input,{target:{files:[file(JSON.stringify({...valid,quranEntries:[{...entry,to:0}]}))]}});
+  await screen.findByText(/فایل پشتیبان معتبر نیست/);
+  expect(JSON.parse(localStorage.getItem(key)).quranEntries).toEqual([entry]);
+});

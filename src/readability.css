@@ -95,3 +95,12 @@ button:disabled{cursor:not-allowed;opacity:.58}
 .pause-card{padding:16px 20px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:14px}.pause-card b{color:#315c41;font-size:14px}.pause-card p{font-size:12px;color:#66796a;line-height:1.9;margin:5px 0 0}.pause-card button{flex-shrink:0}@media(max-width:600px){.pause-card{align-items:flex-start;flex-direction:column}}
 .weekly-activity{margin-bottom:16px;padding:16px 20px;color:#526457}.weekly-activity summary{cursor:pointer;font-weight:700;color:#315c41}.weekly-activity p{font-size:12px;line-height:1.9}.weekly-activity select{padding:8px;border:1px solid #dbe8dd;border-radius:8px;font:inherit;background:white}.weekly-days{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:12px}.weekly-days section{background:#f6faf6;border-radius:10px;padding:10px}.weekly-days h4{font-size:12px;margin:0 0 8px}.weekly-days ul{padding-right:18px;margin:0}.weekly-days li{font-size:12px;line-height:1.9}.weekly-days li span{color:#39875e;font-size:11px}.weekly-days small{color:#78877b}
 .kid-steps{margin-top:8px;display:flex;flex-direction:column;gap:6px}.kid-steps label{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.7}.kid-steps input{width:20px;height:20px;accent-color:#36815e}.task-step-summary{display:block;margin-top:6px;font-size:11px;line-height:1.8;color:#61766a}
+
+.quran-journal { padding: 24px; margin: 20px 0; }
+.quran-journal > p { color: #606c79; line-height: 1.8; }
+.quran-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: end; }
+.quran-form label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600; }
+.quran-form input, .quran-form select { width: 100%; min-height: 42px; padding: 8px; border: 1px solid #d8e1e5; border-radius: 8px; background: white; }
+.quran-entries { list-style: none; padding: 0; margin: 20px 0 0; }
+.quran-entries li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #e7ecee; overflow-wrap: anywhere; }
+.quran-entries p { margin: 5px 0 0; color: #606c79; }

@@ -484,3 +484,30 @@ it('editing routine steps preserves checked matching steps, resets submission an
   expect(stored().tasks.find(t=>t.id==='current').submitted).toBe(false);
   expect(stored().tasks.find(t=>t.id==='old')).toEqual(data.tasks[1]);
 });
+
+describe('Quran journal', () => {
+  it('records and reloads review without changing tasks or stars, then confirms deletion', async () => {
+    const original = fixture(); localStorage.setItem(STORAGE_KEY, JSON.stringify(original)); await saveParentPin('1234');
+    const view = render(<App/>);
+    const enter = async () => {
+      fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+      const nav = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'کارها'}));
+    };
+    await enter();
+    fireEvent.change(screen.getByLabelText('نوع فعالیت'),{target:{value:'review'}});
+    fireEvent.change(screen.getByLabelText('نام سوره'),{target:{value:'ناس'}});
+    fireEvent.change(screen.getByLabelText('از آیه'),{target:{value:'5'}});
+    fireEvent.change(screen.getByLabelText('تا آیه'),{target:{value:'2'}});
+    expect(screen.getByRole('button',{name:'ثبت در دفتر قرآن'}).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('تا آیه'),{target:{value:'6'}});
+    fireEvent.change(screen.getByLabelText('یادداشت اختیاری'),{target:{value:'با همراهی'}});
+    fireEvent.click(screen.getByRole('button',{name:'ثبت در دفتر قرآن'}));
+    await waitFor(() => expect(stored().quranEntries).toHaveLength(1));
+    expect(stored().quranEntries[0]).toMatchObject({childId:'c',kind:'review',surah:'ناس',from:5,to:6,dayKey:todayKey(),note:'با همراهی'});
+    expect(stored().children).toEqual(original.children); expect(stored().tasks).toEqual(original.tasks); expect(stored().activity).toEqual([]);
+    view.unmount(); render(<App/>); await enter();
+    expect(screen.getByText(/مرور · ناس، آیات 5 تا 6/)).toBeTruthy();
+    window.confirm.mockReturnValueOnce(false); fireEvent.click(screen.getByRole('button',{name:/حذف ثبت ناس/})); expect(stored().quranEntries).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button',{name:/حذف ثبت ناس/})); await waitFor(() => expect(stored().quranEntries).toHaveLength(0));
+  });
+});
