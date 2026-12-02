@@ -85,3 +85,17 @@ describe('cloud compare-and-set writes', () => {
     }
   });
 });
+
+it('omits undefined optional fields from initial and subsequent Firestore writes', async () => {
+  const transaction = { get: vi.fn().mockResolvedValue(missing), set: vi.fn() };
+  m.runTransaction.mockImplementation(async (_db, callback) => callback(transaction));
+  const data = { version: 2, children: [{ name: 'A', photo: undefined }], tasks: [{ routineId: undefined }] };
+  watchFamilyData(config, 'user', data, vi.fn().mockReturnValue(true), vi.fn(), vi.fn());
+  m.callback(missing); await tick();
+  const clean = { version: 2, children: [{ name: 'A' }], tasks: [{}] };
+  expect(transaction.set).toHaveBeenCalledWith('family', { appData: clean, updatedAt: 'timestamp' });
+  transaction.get.mockResolvedValue(present(clean));
+  const { writeFamilyData } = await import('../src/firebaseRuntime');
+  await writeFamilyData(config, 'user', data, data);
+  expect(transaction.set).toHaveBeenLastCalledWith('family', { appData: clean, updatedAt: 'timestamp' });
+});

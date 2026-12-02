@@ -12,6 +12,10 @@ import type { Firestore } from 'firebase/firestore';
 import type { FamilyDocument, FamilyFirebaseConfig } from './cloud';
 import { canonicalJson } from './jsonEquality';
 
+// Family data is JSON-backed locally; strip undefined optional properties before
+// Firestore receives it, matching local persistence and canonical comparisons.
+const firestoreData = (data: FamilyDocument): FamilyDocument => JSON.parse(JSON.stringify(data)) as FamilyDocument;
+
 const firestoreInstances = new Map<string, Firestore>();
 function getServices(config: FamilyFirebaseConfig) {
   const appName = `setareh-${config.projectId}-${config.apiKey?.slice(-6) ?? 'default'}`;
@@ -67,7 +71,7 @@ export function watchFamilyData(config: FamilyFirebaseConfig, userId: string, in
       void runTransaction(db, async transaction => {
         const existing = await transaction.get(reference);
         if (existing.exists()) return { created: false, cloudData: existing.data().appData };
-        transaction.set(reference, { appData: initialData, updatedAt: serverTimestamp() });
+        transaction.set(reference, { appData: firestoreData(initialData), updatedAt: serverTimestamp() });
         return { created: true, cloudData: initialData };
       }).then(result => {
         if (!cancelled && !seenExisting) {
@@ -88,9 +92,9 @@ export async function writeFamilyData(config: FamilyFirebaseConfig, userId: stri
   const reference = doc(db, 'families', userId);
   await runTransaction(db, async transaction => {
     const existing = await transaction.get(reference);
-    if (!existing.exists() || canonicalJson(existing.data().appData) !== canonicalJson(base)) {
+    if (!existing.exists() || canonicalJson(existing.data().appData) !== canonicalJson(firestoreData(base))) {
       throw Object.assign(new Error('cloud-conflict'), { code: 'cloud-conflict' });
     }
-    transaction.set(reference, { appData: data, updatedAt: serverTimestamp() });
+    transaction.set(reference, { appData: firestoreData(data), updatedAt: serverTimestamp() });
   });
 }

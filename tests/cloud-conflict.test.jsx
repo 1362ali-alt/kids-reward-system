@@ -106,7 +106,7 @@ it('does not restore a backup while signed into the cloud', async () => {
   fireEvent.click(within(nav).getByRole('button', { name: 'تنظیمات' }));
   const input = screen.getByLabelText('بازیابی از فایل پشتیبان');
   fireEvent.change(input, { target: { files: [{name:'backup.json', text: async () => JSON.stringify(family('نسخه دیگر'))}] } });
-  expect(await screen.findByText(/پیش از بازیابی، از حساب ابری خارج شوید/)).toBeTruthy();
+  expect(await screen.findByText(/پیش از بازیابی، اتصال ابری را بررسی کنید/)).toBeTruthy();
   expect(JSON.parse(localStorage.getItem(key))).toEqual(local);
   expect(cloud.writes).not.toHaveBeenCalled();
 });

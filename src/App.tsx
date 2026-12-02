@@ -195,6 +195,7 @@ function App() {
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const cloudUserRef = useRef<User | null>(null);
   cloudUserRef.current = cloudUser;
+  const authStatusRef = useRef<CloudStatus>(readFirebaseConfig() ? 'connecting' : 'unconfigured');
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>(readFirebaseConfig() ? 'signed-out' : 'unconfigured');
   const [cloudMessage, setCloudMessage] = useState('');
   const [cloudReady, setCloudReady] = useState(false);
@@ -204,6 +205,7 @@ function App() {
   const pendingCloudData = useRef<AppData | null>(null);
   const [canUseCloudData, setCanUseCloudData] = useState(false);
   const [cloudWritePending, setCloudWritePending] = useState(false);
+  const cloudWritePendingRef = useRef(false);
   const dataRef = useRef(data);
   dataRef.current = data;
   const [accessMode, setAccessMode] = useState<'setup' | 'locked' | 'parent' | 'kid'>(() => hasParentPin() ? 'locked' : 'setup');
@@ -243,9 +245,12 @@ function App() {
   }, [data, initial.error]);
   useEffect(() => {
     if (initial.error) return;
-    if (!firebaseConfig) { setCloudUser(null); setCloudStatus('unconfigured'); setCloudReady(false); return; }
+    if (!firebaseConfig) { authStatusRef.current = 'unconfigured'; cloudUserRef.current = null; setCloudUser(null); setCloudStatus('unconfigured'); setCloudReady(false); return; }
+    authStatusRef.current = 'connecting';
     setCloudStatus('connecting');
     return watchAuth(firebaseConfig, user => {
+      cloudUserRef.current = user;
+      authStatusRef.current = user ? 'online' : 'signed-out';
       setCloudUser(user);
       setCloudReady(false);
       setCloudStatus(user ? 'connecting' : 'signed-out');
@@ -254,7 +259,7 @@ function App() {
       cloudConflict.current = false;
       pendingCloudData.current = null;
       setCanUseCloudData(false);
-    }, error => { setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error)); });
+    }, error => { authStatusRef.current = 'error'; setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error)); });
   }, [firebaseConfig, initial.error]);
   useEffect(() => {
     if (initial.error || !firebaseConfig || !cloudUser) return;
@@ -308,6 +313,7 @@ function App() {
       if (!baseSerialized || cloudConflict.current) return;
       const base = JSON.parse(baseSerialized) as FamilyDocument;
       const epoch = cloudEpoch.current;
+      cloudWritePendingRef.current = true;
       setCloudWritePending(true);
       void writeFamilyData(firebaseConfig, cloudUser.uid, data as unknown as FamilyDocument, base).then(() => {
         if (cloudConflict.current || epoch !== cloudEpoch.current) return;
@@ -318,7 +324,7 @@ function App() {
         cloudEpoch.current += 1;
         cloudConflict.current = true; setCloudReady(false);
         setCloudStatus('error'); setCloudMessage(friendlyFirebaseError(error));
-      }).finally(() => setCloudWritePending(false));
+      }).finally(() => { cloudWritePendingRef.current = false; setCloudWritePending(false); });
     }, 450);
     return () => window.clearTimeout(timer);
   }, [data, firebaseConfig, cloudUser, cloudReady, cloudStatus, cloudWritePending]);
@@ -682,7 +688,7 @@ function App() {
   };
   const importData = async (file?: File) => {
     if (!file) return;
-    if (cloudUserRef.current) { setToast('پیش از بازیابی، از حساب ابری خارج شوید تا داده ابری تغییر نکند.'); return; }
+    if (cloudWritePendingRef.current || cloudUserRef.current || !['signed-out', 'unconfigured'].includes(authStatusRef.current)) { setToast('پیش از بازیابی، اتصال ابری را بررسی کنید و از حساب ابری خارج شوید.'); return; }
     let imported: AppData;
     try {
       const backup: unknown = JSON.parse(await file.text());
@@ -690,7 +696,7 @@ function App() {
       if (!validAppData(candidate)) throw new Error('invalid file');
       imported = candidate;
     } catch { setToast('فایل پشتیبان معتبر نیست؛ اطلاعات فعلی تغییر نکرد.'); return; }
-    if (cloudUserRef.current) { setToast('پیش از بازیابی، از حساب ابری خارج شوید تا داده ابری تغییر نکند.'); return; }
+    if (cloudWritePendingRef.current || cloudUserRef.current || !['signed-out', 'unconfigured'].includes(authStatusRef.current)) { setToast('پیش از بازیابی، اتصال ابری را بررسی کنید و از حساب ابری خارج شوید.'); return; }
     if (!window.confirm('اطلاعات فعلی با نسخه پشتیبان جایگزین شود؟ ابتدا از اطلاعات کنونی پشتیبان بگیرید. تنظیمات ابری تغییر نمی‌کند.')) return;
     const day = todayKey();
     const restored = { ...imported, requests: imported.requests ?? [], tasks: imported.dayKey === day ? imported.tasks : rolloverTasks(imported.tasks, imported.routines, day), dayKey: day };
