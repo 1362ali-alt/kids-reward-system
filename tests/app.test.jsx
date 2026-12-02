@@ -247,7 +247,7 @@ describe('supportive activities', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ثبت کار امروز' }));
     await waitFor(() => expect(stored().tasks.some(item => item.title === 'گفت‌وگوی مهربانانه' && item.points === 0)).toBe(true));
     fireEvent.click(within(nav).getByRole('button', { name: /کارها/ }));
-    const row = screen.getByText('گفت‌وگوی مهربانانه').closest('.task-row');
+    const row = screen.getAllByText('گفت‌وگوی مهربانانه').map(node => node.closest('.task-row')).find(Boolean);
     fireEvent.click(within(row).getByRole('button', { name: 'تأیید' }));
     await waitFor(() => expect(stored().tasks.find(item => item.title === 'گفت‌وگوی مهربانانه').status).toBe('done'));
     expect(stored().children[0].balance).toBe(10);
@@ -394,5 +394,37 @@ describe('temporary routine pause', () => {
     expect(stored().tasks).toEqual(data.tasks);
     fireEvent.click(screen.getByRole('button',{name:'از سر گرفتن برنامه‌ها'}));
     await waitFor(() => expect(stored().tasks.some(task => task.title === 'بازی در طبیعت')).toBe(true));
+  });
+});
+
+describe('weekly view and reward delivery', () => {
+  it('shows recorded tasks for the selected child without modifying data', async () => {
+    const data = fixture(); data.children.push({ ...data.children[0], id:'d', name:'مریم', balance:0 });
+    data.tasks.push({ ...data.tasks[0], id:'other', childId:'d', title:'بازی گروهی', status:'done' });
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'کارها'}));
+    fireEvent.click(screen.getByText('کارهای هفت روز اخیر هر فرزند'));
+    const section = screen.getByText('کارهای هفت روز اخیر هر فرزند').closest('details');
+    expect(within(section).getByText(/خواندن کتاب/)).toBeTruthy();
+    fireEvent.change(within(section).getByLabelText('انتخاب فرزند'),{target:{value:'d'}});
+    expect(within(section).getByText(/بازی گروهی/)).toBeTruthy();
+    expect(within(section).getByText('انجام‌شده')).toBeTruthy();
+    expect(stored()).toEqual(data);
+  });
+  it('tracks delivered rewards without a second debit or allowing a refund after delivery', async () => {
+    const data = fixture(); data.requests = [{id:'req', childId:'c',rewardId:'r',title:'بازی',points:3,status:'pending',time:'امروز'}];
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'جایزه‌ها'}));
+    fireEvent.click(within(screen.getByText('درخواست‌های جایزه').closest('section')).getByRole('button',{name:'تأیید'}));
+    await waitFor(() => expect(stored().children[0].balance).toBe(7));
+    expect(stored().activity[0].deliveryStatus).toBe('pending');
+    fireEvent.click(within(nav).getByRole('button',{name:'گزارش'}));
+    vi.mocked(window.confirm).mockReturnValueOnce(false); fireEvent.click(screen.getByRole('button',{name:'ثبت تحویل جایزه'}));
+    expect(stored().activity[0].deliveryStatus).toBe('pending');
+    fireEvent.click(screen.getByRole('button',{name:'ثبت تحویل جایزه'}));
+    await waitFor(() => expect(stored().activity[0].deliveryStatus).toBe('delivered'));
+    expect(stored().children[0].balance).toBe(7); expect(screen.queryByRole('button',{name:'بازگردانی'})).toBeNull();
   });
 });
