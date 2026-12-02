@@ -428,3 +428,59 @@ describe('weekly view and reward delivery', () => {
     expect(stored().children[0].balance).toBe(7); expect(screen.queryByRole('button',{name:'بازگردانی'})).toBeNull();
   });
 });
+
+describe('optional activity checklists', () => {
+  it('records child step progress without awarding stars and keeps it after approval', async () => {
+    const data = fixture(); data.tasks[0].steps = [{title:'انتخاب کتاب',done:false},{title:'خواندن',done:false}];
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.click(screen.getByRole('button',{name:/آوا/}));
+    fireEvent.click(screen.getByRole('checkbox',{name:'انتخاب کتاب'}));
+    await waitFor(() => expect(stored().tasks[0].steps[0].done).toBe(true));
+    expect(stored().children[0].balance).toBe(10); expect(stored().activity).toEqual([]);
+    fireEvent.click(screen.getByRole('button',{name:'انجام دادم'}));
+    expect(screen.getByRole('checkbox',{name:'خواندن'}).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button',{name:/ورود والد/}));
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'کارها'}));
+    expect(screen.getByText(/مراحل: ✓ انتخاب کتاب · ○ خواندن/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'تأیید'}));
+    await waitFor(() => expect(stored().children[0].balance).toBe(15));
+    expect(stored().tasks[0].steps).toEqual([{title:'انتخاب کتاب',done:true},{title:'خواندن',done:false}]);
+  });
+  it('creates a fresh unchecked checklist from a routine after the day changes', async () => {
+    const data = fixture(); data.dayKey = '1400-01-01';
+    data.routines = [{id:'routine',title:'آماده‌سازی',childId:'c',category:'خانه',points:0,active:true,steps:['کتاب','میز']}];
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); render(<App/>);
+    await waitFor(() => expect(stored().tasks.some(t => t.routineId === 'routine')).toBe(true));
+    expect(stored().tasks.find(t => t.routineId === 'routine').steps).toEqual([{title:'کتاب',done:false},{title:'میز',done:false}]);
+    expect(stored().children[0].balance).toBe(10);
+  });
+  it('validates duplicate steps and stores a one-off checklist', async () => {
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(fixture())); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(screen.getAllByRole('button',{name:'تعریف کار'})[0]);
+    fireEvent.change(screen.getByLabelText('عنوان کار'),{target:{value:'تمرین'}});
+    const field = screen.getByLabelText(/مراحل اختیاری/); fireEvent.change(field,{target:{value:'کتاب\nکتاب'}});
+    expect(screen.getByRole('button',{name:'ثبت کار امروز'}).disabled).toBe(true);
+    fireEvent.change(field,{target:{value:'کتاب\nمیز'}}); fireEvent.click(screen.getByRole('button',{name:'ثبت کار امروز'}));
+    await waitFor(() => expect(stored().tasks.find(t => t.title === 'تمرین')?.steps).toEqual([{title:'کتاب',done:false},{title:'میز',done:false}]));
+  });
+});
+
+it('editing routine steps preserves checked matching steps, resets submission and keeps completed history', async () => {
+  const data = fixture();
+  data.routines = [{id:'rr', title:'تمرین',childId:'c',category:'خانه',points:2,active:true,steps:['الف','ب']}];
+  data.tasks = [
+    {...data.tasks[0],id:'current',title:'تمرین',routineId:'rr',submitted:true,steps:[{title:'الف',done:true},{title:'ب',done:false}]},
+    {...data.tasks[0],id:'old',title:'تمرین قدیمی',routineId:'rr',dayKey:'1400-01-01',status:'done',steps:[{title:'الف',done:true}]},
+  ];
+  localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+  fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+  const nav = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'کارها'}));
+  fireEvent.click(screen.getByRole('button',{name:'ویرایش برنامه'}));
+  fireEvent.change(screen.getByLabelText(/مراحل اختیاری/),{target:{value:'الف\nج'}});
+  fireEvent.click(screen.getByRole('button',{name:'ذخیره‌ی برنامه'}));
+  await waitFor(() => expect(stored().tasks.find(t=>t.id==='current').steps).toEqual([{title:'الف',done:true},{title:'ج',done:false}]));
+  expect(stored().tasks.find(t=>t.id==='current').submitted).toBe(false);
+  expect(stored().tasks.find(t=>t.id==='old')).toEqual(data.tasks[1]);
+});
