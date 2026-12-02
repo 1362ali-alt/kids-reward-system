@@ -62,3 +62,13 @@ it('round-trips Quran journal data and rejects invalid ranges without replacing 
   await screen.findByText(/فایل پشتیبان معتبر نیست/);
   expect(JSON.parse(localStorage.getItem(key)).quranEntries).toEqual([entry]);
 });
+
+it('accepts a saved review date and rejects a malformed one without modifying data', async () => {
+  await enter(); const entry = {id:'q',childId:'c',kind:'review',surah:'ناس',from:1,to:6,dayKey:day(),note:'',reviewOn:'1403-12-30'};
+  const input = screen.getByLabelText('بازیابی از فایل پشتیبان');
+  fireEvent.change(input,{target:{files:[file(JSON.stringify({...family('مریم'),quranEntries:[entry]}))]}});
+  await waitFor(() => expect(JSON.parse(localStorage.getItem(key)).quranEntries[0].reviewOn).toBe('1403-12-30'));
+  fireEvent.change(input,{target:{files:[file(JSON.stringify({...family('مریم'),quranEntries:[{...entry,reviewOn:'1404-12-30'}]}))]}});
+  await screen.findByText(/فایل پشتیبان معتبر نیست/);
+  expect(JSON.parse(localStorage.getItem(key)).quranEntries[0].reviewOn).toBe('1403-12-30');
+});

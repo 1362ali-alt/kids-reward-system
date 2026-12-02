@@ -511,3 +511,28 @@ describe('Quran journal', () => {
     fireEvent.click(screen.getByRole('button',{name:/حذف ثبت ناس/})); await waitFor(() => expect(stored().quranEntries).toHaveLength(0));
   });
 });
+
+it('schedules, reschedules and records Quran review without affecting stars', async () => {
+  const data = fixture(); data.quranEntries = [{id:'q',childId:'c',kind:'memorize',surah:'ناس',from:1,to:6,dayKey:todayKey(),note:'یادداشت'}];
+  localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234');
+  const view = render(<App/>);
+  const enter = async () => { fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'})); const nav = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'کارها'})); };
+  await enter(); fireEvent.click(screen.getByRole('button',{name:'تعیین تاریخ مرور'}));
+  const date = screen.getByLabelText('تاریخ شمسی مرور');
+  fireEvent.change(date,{target:{value:'۱۴۰۴/۱۲/۳۰'}}); expect(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}).disabled).toBe(true);
+  fireEvent.change(date,{target:{value:'۱۴۰۳/۱۲/۳۰'}}); fireEvent.click(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}));
+  await waitFor(() => expect(stored().quranEntries[0].reviewOn).toBe('1403-12-30'));
+  expect(screen.getByText(/موعد رسیده/)).toBeTruthy();
+  view.unmount(); render(<App/>); await enter(); expect(screen.getByText(/مرور پیشنهادی: 1403-12-30/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'تغییر تاریخ مرور'})); fireEvent.change(screen.getByLabelText('تاریخ شمسی مرور'),{target:{value:'۱۵۰۰/۰۱/۰۱'}}); fireEvent.click(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}));
+  expect(await screen.findByText(/در آینده/)).toBeTruthy();
+  window.confirm.mockReturnValueOnce(false); fireEvent.click(screen.getByRole('button',{name:'ثبت انجام مرور'})); expect(stored().quranEntries).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button',{name:'ثبت انجام مرور'}));
+  await waitFor(() => expect(stored().quranEntries).toHaveLength(2));
+  expect(stored().quranEntries[0]).toMatchObject({kind:'review',surah:'ناس',from:1,to:6,dayKey:todayKey()});
+  expect(stored().quranEntries[1].reviewOn).toBeUndefined();
+  expect(stored().children).toEqual(data.children); expect(stored().tasks).toEqual(data.tasks); expect(stored().activity).toEqual(data.activity);
+  fireEvent.click(screen.getAllByRole('button',{name:'تعیین تاریخ مرور'})[0]); fireEvent.change(screen.getByLabelText('تاریخ شمسی مرور'),{target:{value:'1405/01/01'}}); fireEvent.click(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}));
+  fireEvent.click(screen.getByRole('button',{name:'تغییر تاریخ مرور'})); fireEvent.change(screen.getByLabelText('تاریخ شمسی مرور'),{target:{value:''}}); fireEvent.click(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}));
+  await waitFor(() => expect(stored().quranEntries.every(entry => !entry.reviewOn)).toBe(true));
+});

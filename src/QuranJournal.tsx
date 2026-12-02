@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import { normalizeJalaliDate } from './jalaliDate';
 
-export type QuranEntry = { id: string; childId: string; kind: 'memorize' | 'review' | 'listen'; surah: string; from: number; to: number; dayKey: string; note: string };
+export type QuranEntry = { id: string; childId: string; kind: 'memorize' | 'review' | 'listen'; surah: string; from: number; to: number; dayKey: string; note: string; reviewOn?: string };
 type Child = { id: string; name: string };
 const labels = { memorize: 'حفظ', review: 'مرور', listen: 'شنیدن' } as const;
 
-export default function QuranJournal({ childrenList, entries, onAdd, onDelete }: { childrenList: Child[]; entries: QuranEntry[]; onAdd: (entry: Omit<QuranEntry, 'id' | 'dayKey'>) => void; onDelete: (id: string) => void }) {
+export default function QuranJournal({ childrenList, entries, today, onAdd, onSchedule, onReviewed, onDelete }: { childrenList: Child[]; entries: QuranEntry[]; today: string; onAdd: (entry: Omit<QuranEntry, 'id' | 'dayKey'>) => void; onSchedule: (id: string, date: string | undefined) => void; onReviewed: (id: string) => void; onDelete: (id: string) => void }) {
   const [childId, setChildId] = useState(childrenList[0]?.id ?? '');
   const [kind, setKind] = useState<QuranEntry['kind']>('memorize');
   const [surah, setSurah] = useState('');
@@ -22,7 +23,7 @@ export default function QuranJournal({ childrenList, entries, onAdd, onDelete }:
   };
   return <section className="panel quran-journal" aria-labelledby="quran-journal-title">
     <h2 id="quran-journal-title">دفتر حفظ و مرور قرآن</h2>
-    <p>ثبت اختیاری برای همراهی خانواده است؛ ستاره‌ای اضافه نمی‌کند و جایگزین تأیید کار نیست. محدوده را با متن سوره بررسی کنید.</p>
+    <p>ثبت اختیاری برای همراهی خانواده است؛ ستاره‌ای اضافه نمی‌کند و جایگزین تأیید کار نیست. محدوده را با متن سوره بررسی کنید. تاریخ مرور فقط در همین صفحه نشان داده می‌شود و اعلان خودکار ندارد.</p>
     <form onSubmit={submit} className="quran-form">
       <label>فرزند دفتر<select value={childId} onChange={e => setChildId(e.target.value)}><option value="">انتخاب فرزند</option>{childrenList.map(child => <option key={child.id} value={child.id}>{child.name}</option>)}</select></label>
       <label>نوع فعالیت<select value={kind} onChange={e => setKind(e.target.value as QuranEntry['kind'])}>{Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
@@ -32,6 +33,17 @@ export default function QuranJournal({ childrenList, entries, onAdd, onDelete }:
       <label>یادداشت اختیاری<input value={note} onChange={e => setNote(e.target.value)} maxLength={240} /></label>
       <button className="primary-btn" type="submit" disabled={!valid}>ثبت در دفتر قرآن</button>
     </form>
-    {entries.length === 0 ? <p>هنوز موردی در دفتر ثبت نشده است.</p> : <ul className="quran-entries">{entries.map(entry => <li key={entry.id}><div><b>{labels[entry.kind]} · {entry.surah}، آیات {entry.from} تا {entry.to}</b><p>{childrenList.find(child => child.id === entry.childId)?.name ?? 'فرزند حذف‌شده'} · {entry.dayKey}{entry.note && ` · ${entry.note}`}</p></div><button type="button" className="soft-btn" aria-label={`حذف ثبت ${entry.surah} ${entry.dayKey}`} onClick={() => { if (window.confirm('این ثبت از دفتر قرآن حذف شود؟')) onDelete(entry.id); }}>حذف</button></li>)}</ul>}
+    {entries.length === 0 ? <p>هنوز موردی در دفتر ثبت نشده است.</p> : <ul className="quran-entries">{entries.map(entry => <JournalRow key={entry.id} entry={entry} childName={childrenList.find(child => child.id === entry.childId)?.name ?? 'فرزند حذف‌شده'} today={today} onSchedule={onSchedule} onReviewed={onReviewed} onDelete={onDelete}/>)}</ul>}
   </section>;
+}
+
+function JournalRow({ entry, childName, today, onSchedule, onReviewed, onDelete }: { entry: QuranEntry; childName: string; today: string; onSchedule: (id: string, date: string | undefined) => void; onReviewed: (id: string) => void; onDelete: (id: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [date, setDate] = useState(entry.reviewOn ?? '');
+  const normalized = date.trim() ? normalizeJalaliDate(date) : undefined;
+  const save = (event: FormEvent) => { event.preventDefault(); if (date.trim() && !normalized) return; onSchedule(entry.id, normalized ?? undefined); setEditing(false); };
+  return <li><div className="quran-entry-body"><b>{labels[entry.kind]} · {entry.surah}، آیات {entry.from} تا {entry.to}</b><p>{childName} · {entry.dayKey}{entry.note && ` · ${entry.note}`}</p>
+    {entry.reviewOn && <p>مرور پیشنهادی: {entry.reviewOn} · {entry.reviewOn <= today ? 'موعد رسیده' : 'در آینده'}</p>}
+    {editing ? <form className="review-schedule" onSubmit={save}><label>تاریخ شمسی مرور<input value={date} onChange={event => setDate(event.target.value)} placeholder="۱۴۰۵/۰۹/۰۱" maxLength={10} aria-invalid={Boolean(date.trim() && !normalized)}/></label>{date.trim() && !normalized && <span role="alert">تاریخ شمسی معتبر وارد کنید.</span>}<button type="submit" className="soft-btn" disabled={Boolean(date.trim() && !normalized)}>ذخیره تاریخ مرور</button><button type="button" className="soft-btn" onClick={() => { setDate(entry.reviewOn ?? ''); setEditing(false); }}>انصراف</button><small>برای حذف تاریخ، کادر را خالی ذخیره کنید.</small></form> : <div className="review-actions"><button type="button" className="soft-btn" onClick={() => { setDate(entry.reviewOn ?? ''); setEditing(true); }}>{entry.reviewOn ? 'تغییر تاریخ مرور' : 'تعیین تاریخ مرور'}</button>{entry.reviewOn && <button type="button" className="soft-btn" onClick={() => { if (window.confirm('مرور انجام شده است؟ ثبت تازه‌ای در دفتر افزوده و تاریخ پیشنهادی پاک می‌شود.')) onReviewed(entry.id); }}>ثبت انجام مرور</button>}</div>}
+  </div><button type="button" className="soft-btn" aria-label={`حذف ثبت ${entry.surah} ${entry.dayKey}`} onClick={() => { if (window.confirm('این ثبت از دفتر قرآن حذف شود؟')) onDelete(entry.id); }}>حذف</button></li>;
 }
