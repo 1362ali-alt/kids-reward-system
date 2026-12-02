@@ -28,7 +28,7 @@ type RewardRequest = { id: string; childId: string; rewardId: string; title: str
 type Routine = { id: string; title: string; childId: string; points: number; category: string; active: boolean; days?: number[] };
 type Reward = { id: string; title: string; points: number; emoji: string; color: string };
 type ActivityItem = { id: string; text: string; detail: string; time: string; kind: 'earn' | 'spend' | 'task'; points?: number; money?: number; childId?: string; taskId?: string; requestId?: string; action?: 'task-earn' | 'reward-spend' | 'cashout' | 'adjustment' | 'task-submit' | 'undo'; delta?: number; reversedBy?: string; reversalOf?: string; paymentStatus?: 'pending' | 'paid'; dayKey?: string };
-type AppData = { version: number; children: Child[]; tasks: Task[]; routines: Routine[]; rewards: Reward[]; requests?: RewardRequest[]; activity: ActivityItem[]; pointsToToman: number; dayKey: string };
+type AppData = { version: number; children: Child[]; tasks: Task[]; routines: Routine[]; rewards: Reward[]; requests?: RewardRequest[]; activity: ActivityItem[]; pointsToToman: number; dayKey: string; routinesPaused?: boolean };
 type Tab = 'خانه' | 'فرزندان' | 'کارها' | 'جایزه‌ها' | 'گزارش' | 'تنظیمات';
 type ModalType = 'child' | 'task' | 'routine' | 'reward' | 'adjustment' | null;
 
@@ -140,7 +140,8 @@ const routineTask = (routine: Routine, day: string): Task => ({
   id: uid(), routineId: routine.id, title: routine.title, childId: routine.childId,
   points: routine.points, status: 'pending', category: routine.category, date: todayLabel(), dayKey: day,
 });
-const rolloverTasks = (tasks: Task[], routines: Routine[], day: string) => {
+const rolloverTasks = (tasks: Task[], routines: Routine[], day: string, paused = false) => {
+  if (paused) return tasks;
   const alreadyCreated = new Set(tasks.filter(task => task.dayKey === day && task.routineId).map(task => task.routineId));
   const todaysRoutines = routines.filter(routine => routine.active && (!routine.days || routine.days.includes(jalaliWeekday())) && !alreadyCreated.has(routine.id));
   return [...todaysRoutines.map(routine => routineTask(routine, day)), ...tasks];
@@ -148,6 +149,7 @@ const rolloverTasks = (tasks: Task[], routines: Routine[], day: string) => {
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const validAppData = (value: unknown): value is AppData => {
   if (!isRecord(value) || value.version !== 2 || !Array.isArray(value.children) || !Array.isArray(value.tasks) || !Array.isArray(value.routines) || !Array.isArray(value.rewards) || !Array.isArray(value.activity) || (value.requests !== undefined && !Array.isArray(value.requests))) return false;
+  if (value.routinesPaused !== undefined && typeof value.routinesPaused !== 'boolean') return false;
   if (typeof value.pointsToToman !== 'number' || !Number.isSafeInteger(value.pointsToToman) || value.pointsToToman < 1) return false;
   const validIdName = (item: unknown) => isRecord(item) && typeof item.id === 'string' && typeof item.title === 'string';
   const safeInteger = (input: unknown) => typeof input === 'number' && Number.isSafeInteger(input);
@@ -183,7 +185,7 @@ function loadData(): AppData {
   return {
     ...saved,
     requests: saved.requests ?? [],
-    tasks: saved.dayKey === day ? saved.tasks : rolloverTasks(saved.tasks, saved.routines, day),
+    tasks: saved.dayKey === day ? saved.tasks : rolloverTasks(saved.tasks, saved.routines, day, saved.routinesPaused),
     dayKey: day,
   };
 }
@@ -291,7 +293,7 @@ function App() {
       }
       incoming = { ...incoming, requests: incoming.requests ?? [] };
       const day = todayKey();
-      if (incoming.dayKey !== day) incoming = { ...incoming, dayKey: day, tasks: rolloverTasks(incoming.tasks, incoming.routines, day) };
+      if (incoming.dayKey !== day) incoming = { ...incoming, dayKey: day, tasks: rolloverTasks(incoming.tasks, incoming.routines, day, incoming.routinesPaused) };
       const serialized = JSON.stringify(incoming);
       lastCloudState.current = remoteSerialized;
       pendingCloudData.current = null;
@@ -333,7 +335,7 @@ function App() {
     const refreshDay = () => setData(current => {
       const day = todayKey();
       if (current.dayKey === day) return current;
-      return { ...current, dayKey: day, tasks: rolloverTasks(current.tasks, current.routines, day) };
+      return { ...current, dayKey: day, tasks: rolloverTasks(current.tasks, current.routines, day, current.routinesPaused) };
     });
     const timer = window.setInterval(refreshDay, 60_000);
     window.addEventListener('focus', refreshDay);
@@ -488,7 +490,7 @@ function App() {
     if (type === 'routine') {
       const routines: Routine[] = titles.map(title => ({ id: uid(), title, childId, category, points, days: [...days], active: true }));
       const dueToday = days.includes(jalaliWeekday());
-      setData(current => ({ ...current, routines: [...current.routines, ...routines], tasks: [...(dueToday ? routines.map(routine => routineTask(routine, day)) : []), ...current.tasks] }));
+      setData(current => ({ ...current, routines: [...current.routines, ...routines], tasks: [...(dueToday && !current.routinesPaused ? routines.map(routine => routineTask(routine, day)) : []), ...current.tasks] }));
     } else {
       const tasks: Task[] = titles.map(title => ({ id: uid(), title, childId, category, points, status: 'pending', date: todayLabel(), dayKey: day }));
       setData(current => ({ ...current, tasks: [...tasks, ...current.tasks] }));
@@ -511,27 +513,39 @@ function App() {
         const dueToday = updated.active && (!updated.days || updated.days.includes(jalaliWeekday()));
         let tasks = current.tasks.map(task => task.routineId === id && task.status === 'pending' && task.dayKey === todayKey() && dueToday ? { ...task, ...input } : task);
         if (!dueToday) tasks = tasks.filter(task => !(task.routineId === id && task.status === 'pending' && task.dayKey === todayKey()));
-        else if (!tasks.some(task => task.routineId === id && task.dayKey === todayKey())) tasks = [routineTask(updated, todayKey()), ...tasks];
+        else if (!current.routinesPaused && !tasks.some(task => task.routineId === id && task.dayKey === todayKey())) tasks = [routineTask(updated, todayKey()), ...tasks];
         return { ...current, routines: current.routines.map(routine => routine.id === id ? updated : routine), tasks };
       });
       setToast('برنامه‌ی تکرار و روزهای آن ویرایش شد.');
     } else {
       const routine: Routine = { id: uid(), ...input, active: true };
       const dueToday = !routine.days || routine.days.includes(jalaliWeekday());
-      setData(current => ({ ...current, routines: [...current.routines, routine], tasks: dueToday ? [routineTask(routine, todayKey()), ...current.tasks] : current.tasks }));
-      setToast(dueToday ? 'برنامه‌ی روزانه اضافه شد.' : 'برنامه ذخیره شد و در روزهای انتخاب‌شده اجرا می‌شود.');
+      setData(current => ({ ...current, routines: [...current.routines, routine], tasks: dueToday && !current.routinesPaused ? [routineTask(routine, todayKey()), ...current.tasks] : current.tasks }));
+      setToast(data.routinesPaused ? 'برنامه ذخیره شد؛ تا پایان توقف موقت کار خودکار ساخته نمی‌شود.' : dueToday ? 'برنامه‌ی روزانه اضافه شد.' : 'برنامه ذخیره شد و در روزهای انتخاب‌شده اجرا می‌شود.');
     }
     closeModal();
+  };
+  const togglePauseRoutines = () => {
+    const paused = !data.routinesPaused;
+    const message = paused
+      ? 'برنامه‌های تکراری موقتاً متوقف شوند؟ کارهای امروز، درخواست‌ها، سابقه و ستاره‌ها حذف نمی‌شوند.'
+      : 'برنامه‌های تکراری از سر گرفته شوند؟ برنامه‌های فعال امروز که هنوز ساخته نشده‌اند اضافه می‌شوند.';
+    if (!window.confirm(message)) return;
+    setData(current => {
+      const nextPaused = !current.routinesPaused;
+      return { ...current, routinesPaused: nextPaused, tasks: nextPaused ? current.tasks : rolloverTasks(current.tasks, current.routines, todayKey()) };
+    });
+    setToast(paused ? 'برنامه‌های تکراری موقتاً متوقف شدند؛ کارهای امروز باقی ماندند.' : 'برنامه‌های تکراری از سر گرفته شدند.');
   };
   const toggleRoutine = (routine: Routine) => {
     const dueToday = !routine.days || routine.days.includes(jalaliWeekday());
     setData(current => {
       const enabled = !routine.active;
       const hasTodayTask = current.tasks.some(task => task.routineId === routine.id && task.dayKey === todayKey());
-      const tasks = enabled && dueToday && !hasTodayTask ? [routineTask({ ...routine, active: true }, todayKey()), ...current.tasks] : current.tasks;
+      const tasks = enabled && dueToday && !current.routinesPaused && !hasTodayTask ? [routineTask({ ...routine, active: true }, todayKey()), ...current.tasks] : current.tasks;
       return { ...current, routines: current.routines.map(item => item.id === routine.id ? { ...item, active: enabled } : item), tasks };
     });
-    setToast(routine.active ? 'این برنامه از فردا متوقف می‌شود.' : dueToday ? 'برنامه فعال شد و کار امروز هم اضافه شد.' : 'برنامه فعال شد و در روزهای انتخاب‌شده اجرا می‌شود.');
+    setToast(routine.active ? 'این برنامه از فردا متوقف می‌شود.' : data.routinesPaused ? 'برنامه فعال است و پس از پایان توقف موقت اجرا می‌شود.' : dueToday ? 'برنامه فعال شد و کار امروز هم اضافه شد.' : 'برنامه فعال شد و در روزهای انتخاب‌شده اجرا می‌شود.');
   };
   const removeRoutine = (routine: Routine) => {
     if (!window.confirm(`برنامه‌ی تکرارشونده‌ی «${routine.title}» حذف شود؟ سابقه‌ی کارهای ثبت‌شده حفظ می‌شود.`)) return;
@@ -623,7 +637,7 @@ function App() {
     if (!remote || !cloudUser || !cloudConflict.current || cloudWritePending) return;
     if (!window.confirm('نسخهٔ ابری جایگزین اطلاعات این دستگاه شود؟ تغییرات محلی ادغام نمی‌شوند. ابتدا از اطلاعات فعلی پشتیبان بگیرید.')) return;
     const day = todayKey();
-    const incoming = { ...remote, requests: remote.requests ?? [], tasks: remote.dayKey === day ? remote.tasks : rolloverTasks(remote.tasks, remote.routines, day), dayKey: day };
+    const incoming = { ...remote, requests: remote.requests ?? [], tasks: remote.dayKey === day ? remote.tasks : rolloverTasks(remote.tasks, remote.routines, day, remote.routinesPaused), dayKey: day };
     lastCloudState.current = JSON.stringify(remote);
     pendingCloudData.current = null;
     cloudEpoch.current += 1;
@@ -699,7 +713,7 @@ function App() {
     if (cloudWritePendingRef.current || cloudUserRef.current || !['signed-out', 'unconfigured'].includes(authStatusRef.current)) { setToast('پیش از بازیابی، اتصال ابری را بررسی کنید و از حساب ابری خارج شوید.'); return; }
     if (!window.confirm('اطلاعات فعلی با نسخه پشتیبان جایگزین شود؟ ابتدا از اطلاعات کنونی پشتیبان بگیرید. تنظیمات ابری تغییر نمی‌کند.')) return;
     const day = todayKey();
-    const restored = { ...imported, requests: imported.requests ?? [], tasks: imported.dayKey === day ? imported.tasks : rolloverTasks(imported.tasks, imported.routines, day), dayKey: day };
+    const restored = { ...imported, requests: imported.requests ?? [], tasks: imported.dayKey === day ? imported.tasks : rolloverTasks(imported.tasks, imported.routines, day, imported.routinesPaused), dayKey: day };
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(restored)); }
     catch { setToast('ذخیره پشتیبان روی دستگاه ممکن نشد؛ اطلاعات فعلی تغییر نکرد.'); return; }
     setData(restored);
@@ -720,7 +734,7 @@ function App() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(recovered)); }
     catch { setRecoveryError('ذخیرهٔ پشتیبان ممکن نشد؛ اطلاعات اصلی تغییر نکرده است.'); return; }
     const day = todayKey();
-    const restored = { ...recovered, requests: recovered.requests ?? [], tasks: recovered.dayKey === day ? recovered.tasks : rolloverTasks(recovered.tasks, recovered.routines, day), dayKey: day };
+    const restored = { ...recovered, requests: recovered.requests ?? [], tasks: recovered.dayKey === day ? recovered.tasks : rolloverTasks(recovered.tasks, recovered.routines, day, recovered.routinesPaused), dayKey: day };
     setData(restored);
     setInitial({ data: restored, error: false });
     setAccessMode(hasParentPin() ? 'parent' : 'setup');
@@ -758,7 +772,7 @@ function App() {
       <div className="page-content">
         {tab === 'خانه' && dashboard}
         {tab === 'فرزندان' && <><PageHeading title="فرزندان خانواده" subtitle="نام، تاریخ تولد و ستاره هر فرزند را هر زمان تغییر دهید." action="افزودن فرزند" onAction={() => openModal('child')}/><section className="children-cards">{data.children.map(child => <ChildProfile key={child.id} child={child} pointsToToman={data.pointsToToman} tasks={data.tasks} onEdit={() => openModal('child', child)} onDelete={() => removeChild(child)} onAdjust={() => openModal('adjustment', child)} onTasks={() => { setSelectedChild(child.id); setPage('کارها'); }}/>) }<button className="add-child-card" onClick={() => openModal('child')}><span><Plus size={24}/></span><b>افزودن فرزند</b><small>پروفایل تازه بسازید</small></button></section><section className="panel family-note"><ShieldCheck size={23}/><div><b>حریم خصوصی خانواده</b><p>اطلاعات به‌صورت محلی روی همین دستگاه ذخیره می‌شود. از بخش تنظیمات نسخه‌ی پشتیبان بگیرید.</p></div></section></>}
-        {tab === 'کارها' && <><PageHeading title="کارها و برنامه‌ی روزانه" subtitle="برنامه‌های هرروزه، کارهای امروز و ستاره قابل ویرایش‌اند." action="تعریف کار یک‌باره" onAction={() => openModal('task')}/><section className="panel routines-panel"><div className="section-head"><div><h3><CalendarDays size={19}/> برنامه‌های تکرارشونده</h3><p>کارهای فعال هر روز خودکار برای فرزندها ساخته می‌شوند.</p></div><button className="primary-btn compact-btn" onClick={() => openModal('routine')}><Plus size={17}/> افزودن برنامه</button></div><div className="routine-list">{data.routines.map(routine => <RoutineRow key={routine.id} routine={routine} child={data.children.find(child => child.id === routine.childId)} rate={data.pointsToToman} onEdit={() => openModal('routine', routine)} onDelete={() => removeRoutine(routine)} onToggle={() => toggleRoutine(routine)}/>)}</div>{!data.routines.length && <EmptyState icon="📅" title="برنامه‌ی روزانه‌ای ندارید" text="یک برنامه‌ی تکرارشونده اضافه کنید؛ مثل تمرین زبان یا ورزش روزانه." button="افزودن برنامه" onClick={() => openModal('routine')}/>}</section><section className="panel list-page"><div className="section-head list-title"><div><h3>فهرست کارها</h3><p>تأیید والد ستاره را به کیف پول اضافه می‌کند.</p></div><span className="history-badge">{toFa(filteredTasks.length)} کار</span></div><div className="filter-bar"><div className="search-box"><Search size={19}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="جست‌وجوی عنوان کار..."/></div><select value={selectedChild} onChange={event => setSelectedChild(event.target.value)} aria-label="فیلتر فرزند"><option value="all">همه‌ی فرزندان</option>{data.children.map(child => <option value={child.id} key={child.id}>{child.name}</option>)}</select><button className="soft-btn today-filter" onClick={() => setShowTaskHistory(value => !value)}>{showTaskHistory ? 'فقط امروز' : 'نمایش تاریخچه'}</button></div><div className="task-list full-task-list">{filteredTasks.map(task => <TaskRow key={task.id} task={task} child={data.children.find(child => child.id === task.childId)} onApprove={() => approveTask(task)} onEdit={() => openModal(task.routineId ? 'routine' : 'task', task.routineId ? data.routines.find(routine => routine.id === task.routineId) : task)} onDelete={() => removeTask(task)} rate={data.pointsToToman}/>)}</div>{!filteredTasks.length && <EmptyState icon="📝" title="کاری پیدا نشد" text="جست‌وجوی دیگری انجام دهید یا کار تازه‌ای ثبت کنید." button="تعریف کار" onClick={() => openModal('task')}/>}</section></>}
+        {tab === 'کارها' && <><PageHeading title="کارها و برنامه‌ی روزانه" subtitle="برنامه‌های هرروزه، کارهای امروز و ستاره قابل ویرایش‌اند." action="تعریف کار یک‌باره" onAction={() => openModal('task')}/><section className="panel pause-card"><div><b>استراحت، بیماری یا تعطیلات</b><p>{data.routinesPaused ? 'برنامه‌های تکراری متوقف‌اند و کار جدید خودکار ساخته نمی‌شود.' : 'با توقف موقت، کار جدید از برنامه‌های تکراری ساخته نمی‌شود.'} کارهای موجود و ستاره‌ها حفظ می‌شوند؛ کار یک‌باره همچنان ممکن است.</p></div><button className="soft-btn" onClick={togglePauseRoutines}>{data.routinesPaused ? 'از سر گرفتن برنامه‌ها' : 'توقف موقت برنامه‌ها'}</button></section><section className="panel routines-panel"><div className="section-head"><div><h3><CalendarDays size={19}/> برنامه‌های تکرارشونده</h3><p>کارهای فعال هر روز خودکار برای فرزندها ساخته می‌شوند.</p></div><button className="primary-btn compact-btn" onClick={() => openModal('routine')}><Plus size={17}/> افزودن برنامه</button></div><div className="routine-list">{data.routines.map(routine => <RoutineRow key={routine.id} routine={routine} child={data.children.find(child => child.id === routine.childId)} rate={data.pointsToToman} onEdit={() => openModal('routine', routine)} onDelete={() => removeRoutine(routine)} onToggle={() => toggleRoutine(routine)}/>)}</div>{!data.routines.length && <EmptyState icon="📅" title="برنامه‌ی روزانه‌ای ندارید" text="یک برنامه‌ی تکرارشونده اضافه کنید؛ مثل تمرین زبان یا ورزش روزانه." button="افزودن برنامه" onClick={() => openModal('routine')}/>}</section><section className="panel list-page"><div className="section-head list-title"><div><h3>فهرست کارها</h3><p>تأیید والد ستاره را به کیف پول اضافه می‌کند.</p></div><span className="history-badge">{toFa(filteredTasks.length)} کار</span></div><div className="filter-bar"><div className="search-box"><Search size={19}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="جست‌وجوی عنوان کار..."/></div><select value={selectedChild} onChange={event => setSelectedChild(event.target.value)} aria-label="فیلتر فرزند"><option value="all">همه‌ی فرزندان</option>{data.children.map(child => <option value={child.id} key={child.id}>{child.name}</option>)}</select><button className="soft-btn today-filter" onClick={() => setShowTaskHistory(value => !value)}>{showTaskHistory ? 'فقط امروز' : 'نمایش تاریخچه'}</button></div><div className="task-list full-task-list">{filteredTasks.map(task => <TaskRow key={task.id} task={task} child={data.children.find(child => child.id === task.childId)} onApprove={() => approveTask(task)} onEdit={() => openModal(task.routineId ? 'routine' : 'task', task.routineId ? data.routines.find(routine => routine.id === task.routineId) : task)} onDelete={() => removeTask(task)} rate={data.pointsToToman}/>)}</div>{!filteredTasks.length && <EmptyState icon="📝" title="کاری پیدا نشد" text="جست‌وجوی دیگری انجام دهید یا کار تازه‌ای ثبت کنید." button="تعریف کار" onClick={() => openModal('task')}/>}</section></>}
         {tab === 'جایزه‌ها' && <><PageHeading title="فروشگاه جایزه‌ها" subtitle="هزینه‌ی هر جایزه را متناسب با ارزش ستاره‌ها تنظیم کنید." action="افزودن جایزه" onAction={() => openModal('reward')}/><div className="redeem-hint"><Sparkles size={19}/><span>هر ستاره فعلاً معادل {toFa(data.pointsToToman)} تومان است.</span><button className="text-link" onClick={() => setPage('تنظیمات')}>تغییر نرخ <ChevronLeft size={16}/></button><span className="hint-stars">{toFa(totalPoints)} <Star size={16} fill="currentColor"/></span><button className="cashout-trigger" onClick={() => setCashoutOpen(true)}><Wallet size={18}/> تبدیل ستاره به پول نقد</button></div><PendingRewardRequests requests={data.requests ?? []} childrenList={data.children} onApprove={approveRewardRequest} onDecline={declineRewardRequest}/><section className="reward-grid">{data.rewards.map(reward => <RewardCard key={reward.id} reward={reward} childrenList={data.children} onRedeem={redeemReward} onEdit={() => openModal('reward', reward)} onDelete={() => removeReward(reward)} rate={data.pointsToToman}/>) }<button className="add-reward-card" onClick={() => openModal('reward')}><span><Plus size={24}/></span><b>جایزه‌ی تازه</b><small>یک انگیزه‌ی دوست‌داشتنی بسازید</small></button></section></>}
         {tab === 'گزارش' && <><PageHeading title="گزارش خانواده" subtitle="موجودی، تلاش‌ها و ارزش تومانی ستاره‌های خانواده."/><div className="report-summary"><StatCard icon={<CheckCircle2/>} label="کارهای تأییدشده‌ی امروز" value={toFa(finished.length)} note="از برنامه‌ی امروز" tone="green"/><StatCard icon={<Wallet/>} label="موجودی ستاره‌ها" value={toFa(totalPoints)} note={toman(totalPoints, data.pointsToToman)} tone="amber"/><StatCard icon={<Gift/>} label="جایزه‌های دریافت‌شده" value={toFa(data.activity.filter(item => item.kind === 'spend' && item.money === undefined).length)} note="لحظه‌های شیرین" tone="violet"/></div><TrendChart points={reportPoints} range={reportRange} onRangeChange={setReportRange}/><section className="panel report-panel"><div className="section-head"><div><h3>تاریخچه‌ی خانواده</h3><p>همه‌ی ستاره‌ها و تلاش‌ها در یک نگاه.</p></div><span className="history-badge"><Activity size={17}/>{toFa(data.activity.length)} رویداد</span></div><ActivityList items={data.activity} onUndo={undoActivity} onMarkPaid={markCashoutPaid}/>{!data.activity.length && <EmptyState icon="✨" title="هنوز گزارشی نداریم" text="با ثبت اولین کار، اینجا پر از خبرهای خوب می‌شود."/>}</section></>}
         {tab === 'تنظیمات' && <><PageHeading title="تنظیمات و پشتیبان" subtitle="نرخ جایزه، همگام‌سازی گوشی‌ها و پشتیبان را مدیریت کنید."/><CloudSettings config={firebaseConfig} status={cloudStatus} user={cloudUser} message={cloudMessage} canUseCloudData={canUseCloudData} cloudWritePending={cloudWritePending} onUseCloudData={useCloudData} onSaveConfig={saveCloudConfiguration} onRegister={registerCloudAccount} onLogin={loginCloudAccount} onLogout={logoutCloudAccount}/><section className="panel parent-security-card"><span><ShieldCheck size={20}/></span><div><b>قفل والدین</b><small>رمز این دستگاه را تغییر دهید؛ برای گوشی دیگر باید جداگانه رمز تعیین شود.</small></div><button className="soft-btn" onClick={() => setAccessMode('setup')}><LockKeyhole size={16}/>تغییر رمز والد</button></section><section className="panel reminder-card"><div className="reminder-symbol"><Bell size={20}/></div><div className="reminder-copy"><b>یادآوری روی گوشی</b><small>اعلان محلی روزانه برای بررسی کارها؛ پس از اجازه‌ی اعلان در Android.</small></div><label className="reminder-enable"><input type="checkbox" disabled={reminderBusy} checked={reminderPreferences.enabled} onChange={event => setReminderPreferences(current => ({ ...current, enabled: event.target.checked }))}/>فعال</label><label className="reminder-time">زمان<input type="time" disabled={reminderBusy} value={reminderPreferences.time} onChange={event => setReminderPreferences(current => ({ ...current, time: event.target.value }))}/></label><button className="soft-btn" disabled={reminderBusy} onClick={() => void saveReminderSettings()}>{reminderBusy ? 'در حال ذخیره…' : 'ذخیره‌ی یادآور'}</button>{reminderMessage && <p className="reminder-message" role="status">{reminderMessage}</p>}</section><div className="settings-grid"><section className="panel setting-card"><div className="setting-icon green"><Coins size={23}/></div><h3>ارزش هر ستاره</h3><p>به‌ازای هر ستاره، چند تومان جایزه در نظر گرفته شود؟</p><label className="settings-rate-label">تومان برای هر ستاره<div className="number-input"><input type="number" min="1" max="10000000" step="1" value={data.pointsToToman} onChange={event => { const rate = Number(event.target.value); if (Number.isSafeInteger(rate) && rate > 0 && rate <= 10000000) setData(current => ({ ...current, pointsToToman: rate })); }}/><span>تومان</span></div></label><div className="setting-example"><span>مثال: ۱۰ ستاره برابر است با</span><b>{toman(10, data.pointsToToman)}</b></div></section><section className="panel setting-card"><div className="setting-icon violet"><Download size={22}/></div><h3>پشتیبان‌گیری</h3><p>نسخه‌ی پشتیبان را نگه دارید تا اطلاعات بچه‌ها، کارها و ستاره‌ها محفوظ بماند.</p><button className="primary-btn" disabled={backupBusy} onClick={() => void exportData()}><Download size={18}/>{backupBusy ? 'در حال ذخیره…' : 'دریافت فایل پشتیبان'}</button><p>در اندروید محل ذخیره را انتخاب کنید و فایل را در جای امن نگه دارید. برای بازیابی ابتدا از حساب ابری خارج شوید.</p><label className="import-label"><FileText size={17}/> بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void importData(event.target.files?.[0]); event.target.value = ''; }}/></label></section></div><section className="panel family-note"><ShieldCheck size={23}/><div><b>همگام‌سازی در دستگاه‌های خانواده</b><p>همگام‌سازی تغییرات هم‌زمان یا آفلاین هنوز ایمن و آزموده نشده است؛ پیش از اتصال از داده‌ها پشتیبان بگیرید.</p></div></section></>}

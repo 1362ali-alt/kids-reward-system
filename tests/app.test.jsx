@@ -354,3 +354,45 @@ describe('activity subcategories', () => {
     confirm.mockRestore();
   });
 });
+
+describe('temporary routine pause', () => {
+  it('preserves tasks, ledger and balance while paused, survives reload and resumes without duplicates', async () => {
+    const data = fixture();
+    data.routines = [{ id: 'routine', title: 'مطالعه', childId: 'c', category: 'خانه', points: 3, active: true }];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); await saveParentPin('1234');
+    const view = render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'), {target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'کارها'}));
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole('button',{name:'توقف موقت برنامه‌ها'}));
+    expect(stored().routinesPaused).toBeUndefined();
+    fireEvent.click(screen.getByRole('button',{name:'توقف موقت برنامه‌ها'}));
+    await waitFor(() => expect(stored().routinesPaused).toBe(true));
+    expect(stored().tasks).toEqual(data.tasks); expect(stored().activity).toEqual(data.activity); expect(stored().children).toEqual(data.children);
+    const paused = stored(); paused.dayKey = '1400-01-01'; localStorage.setItem(STORAGE_KEY,JSON.stringify(paused));
+    view.unmount(); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'), {target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav2 = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav2).getByRole('button',{name:'کارها'}));
+    expect(stored().tasks).toEqual(data.tasks);
+    fireEvent.click(screen.getByRole('button',{name:'از سر گرفتن برنامه‌ها'}));
+    await waitFor(() => expect(stored().tasks.filter(task => task.routineId === 'routine')).toHaveLength(1));
+    expect(stored().routinesPaused).toBe(false); expect(stored().children).toEqual(data.children);
+    fireEvent.click(screen.getByRole('button',{name:'توقف موقت برنامه‌ها'}));
+    fireEvent.click(screen.getByRole('button',{name:'از سر گرفتن برنامه‌ها'}));
+    await waitFor(() => expect(stored().routinesPaused).toBe(false));
+    expect(stored().tasks.filter(task => task.routineId === 'routine')).toHaveLength(1);
+  });
+  it('stores newly created routines without generating today tasks while paused', async () => {
+    const data = {...fixture(), routinesPaused:true};
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'), {target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav = await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'کارها'}));
+    fireEvent.click(screen.getAllByRole('button',{name:'افزودن برنامه'})[0]);
+    fireEvent.change(screen.getByLabelText('عنوان برنامه'),{target:{value:'بازی در طبیعت'}});
+    fireEvent.click(screen.getByRole('button',{name:'افزودن به برنامه‌ی روزانه'}));
+    await waitFor(() => expect(stored().routines).toHaveLength(1));
+    expect(stored().tasks).toEqual(data.tasks);
+    fireEvent.click(screen.getByRole('button',{name:'از سر گرفتن برنامه‌ها'}));
+    await waitFor(() => expect(stored().tasks.some(task => task.title === 'بازی در طبیعت')).toBe(true));
+  });
+});
