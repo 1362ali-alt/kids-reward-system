@@ -522,7 +522,7 @@ it('schedules, reschedules and records Quran review without affecting stars', as
   fireEvent.change(date,{target:{value:'۱۴۰۴/۱۲/۳۰'}}); expect(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}).disabled).toBe(true);
   fireEvent.change(date,{target:{value:'۱۴۰۳/۱۲/۳۰'}}); fireEvent.click(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}));
   await waitFor(() => expect(stored().quranEntries[0].reviewOn).toBe('1403-12-30'));
-  expect(screen.getByText(/موعد رسیده/)).toBeTruthy();
+  expect(screen.getByText(/مرور پیشنهادی: 1403-12-30 · موعد رسیده/)).toBeTruthy();
   view.unmount(); render(<App/>); await enter(); expect(screen.getByText(/مرور پیشنهادی: 1403-12-30/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'تغییر تاریخ مرور'})); fireEvent.change(screen.getByLabelText('تاریخ شمسی مرور'),{target:{value:'۱۵۰۰/۰۱/۰۱'}}); fireEvent.click(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}));
   expect(await screen.findByText(/در آینده/)).toBeTruthy();
