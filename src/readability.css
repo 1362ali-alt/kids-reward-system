@@ -114,3 +114,9 @@ button:disabled{cursor:not-allowed;opacity:.58}
 .quran-filters select { min-height: 42px; padding: 8px; border: 1px solid #d8e1e5; border-radius: 8px; background: #fff; font: inherit; }
 .quran-filters p { color: #606c79; margin: 0; line-height: 1.8; }
 .quran-entries li[hidden] { display: none; }
+.kid-request-history { list-style: none; padding: 0; margin: 0; }
+.kid-request-history li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid #eff2ef; overflow-wrap: anywhere; }
+.kid-request-history b, .kid-request-history small { display: block; }
+.kid-request-history b { font-size: 13px; }
+.kid-request-history small { margin-top: 4px; color: #6b7e70; font-size: 11px; }
+.kid-request-history li > span { font-size: 12px; color: #346f4a; text-align: left; }

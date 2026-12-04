@@ -563,3 +563,32 @@ describe('pending reward deliveries', () => {
     expect(screen.queryByRole('region',{name:'جایزه‌های در انتظار تحویل'})).toBeNull();
   });
 });
+
+describe('child reward request history', () => {
+  it('shows only the selected child’s actual requests, without guessing legacy delivery or changing data', async () => {
+    const data = fixture(); data.children.push({...data.children[0],id:'d',name:'مریم'});
+    const req = (id, title, status, childId='c') => ({id,childId,rewardId:'r',title,points:3,status,time:'امروز'});
+    data.requests=[req('p','درخواست منتظر','pending'),req('d','هدیه تحویل','approved'),req('w','هدیه آماده','approved'),req('u','هدیه قدیمی','approved'),req('n','هدیه ردشده','declined'),req('r','هدیه بازگشتی','reversed'),req('other','راز فرزند دیگر','pending','d')];
+    data.activity=[{id:'ad',text:'هدیه تحویل',detail:'آوا',time:'امروز',kind:'spend',action:'reward-spend',requestId:'d',childId:'c',points:3,delta:-3,deliveryStatus:'delivered'}, {id:'aw',text:'هدیه آماده',detail:'آوا',time:'امروز',kind:'spend',action:'reward-spend',requestId:'w',childId:'c',points:3,delta:-3,deliveryStatus:'pending'}];
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>); fireEvent.click(screen.getByRole('button',{name:/آوا/}));
+    const panel=screen.getByRole('region',{name:'درخواست‌های من'});
+    const statusFor=title=>within(within(panel).getByText(title).closest('li'));
+    expect(statusFor('درخواست منتظر').getByText('منتظر پاسخ والد')).toBeTruthy();
+    expect(statusFor('هدیه تحویل').getByText('تحویل داده شد')).toBeTruthy();
+    expect(statusFor('هدیه آماده').getByText('تأیید شد، منتظر تحویل')).toBeTruthy();
+    expect(statusFor('هدیه قدیمی').getByText('تأیید شد، وضعیت تحویل نامشخص')).toBeTruthy();
+    expect(statusFor('هدیه ردشده').getByText('والد این بار تأیید نکرد')).toBeTruthy();
+    expect(statusFor('هدیه بازگشتی').getByText('بازگردانده شد')).toBeTruthy();
+    expect(within(panel).queryByText('راز فرزند دیگر')).toBeNull(); expect(stored()).toEqual(data);
+  });
+  it('updates from request to approval and delivery, including after reload', async () => {
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(fixture())); await saveParentPin('1234'); const view=render(<App/>);
+    fireEvent.click(screen.getByRole('button',{name:/آوا/})); fireEvent.click(screen.getByRole('button',{name:'درخواست جایزه'}));
+    expect(within(screen.getByRole('region',{name:'درخواست‌های من'})).getByText('منتظر پاسخ والد')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:/ورود والد/})); fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav=await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'جایزه‌ها'})); fireEvent.click(within(screen.getByText('درخواست‌های جایزه').closest('section')).getByRole('button',{name:'تأیید'}));
+    fireEvent.click(within(screen.getByRole('region',{name:'جایزه‌های در انتظار تحویل'})).getByRole('button',{name:'ثبت تحویل جایزه'}));
+    await waitFor(()=>expect(stored().activity[0].deliveryStatus).toBe('delivered')); expect(stored().children[0].balance).toBe(7);
+    view.unmount(); render(<App/>); fireEvent.click(screen.getByRole('button',{name:/آوا/})); expect(within(screen.getByRole('region',{name:'درخواست‌های من'})).getByText('تحویل داده شد')).toBeTruthy();
+  });
+});
