@@ -621,3 +621,22 @@ describe('ledger filters', () => {
     expect(screen.queryByRole('button',{name:'بازگردانی'})).toBeNull();
   });
 });
+
+describe('getting started and privacy guidance', () => {
+  it('explains actual privacy limits without changing data and links to backup settings', async () => {
+    const data=fixture(); localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    await screen.findByRole('navigation',{name:'منوی اصلی'});
+    const guide=screen.getByText('شروع و حریم خصوصی').closest('details'); fireEvent.click(within(guide).getByText('شروع و حریم خصوصی'));
+    expect(within(guide).getByText(/فایل پشتیبان JSON رمزگذاری نشده/)).toBeTruthy();
+    expect(within(guide).getByText(/ورود به پروفایل کودک رمز جداگانه ندارد/)).toBeTruthy();
+    expect(within(guide).getByText(/Firebase واقعی هنوز آزموده نشده/)).toBeTruthy();
+    expect(stored()).toEqual(data);
+    fireEvent.click(within(guide).getByRole('button',{name:'رفتن به تنظیمات و پشتیبان'}));
+    expect(screen.getByRole('heading',{name:'تنظیمات و پشتیبان'})).toBeTruthy(); expect(stored()).toEqual(data);
+  });
+  it('does not claim data stays only on device when cloud may be in use', async () => {
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(fixture())); await saveParentPin('1234'); render(<App/>);
+    expect(screen.getByText(/در صورت استفاده از اتصال ابری، به Firebase نیز ارسال می‌شود/)).toBeTruthy();
+  });
+});

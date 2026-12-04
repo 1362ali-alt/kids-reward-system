@@ -58,7 +58,7 @@ export default function AccessGate({ mode, childrenList, onUnlocked, onKidMode }
 
   return <main className="access-screen" dir="rtl">
     <section className="access-card">
-      <div className="access-brand"><span><Sparkles size={25}/></span><div><b>ستاره</b><small>فضای امن خانواده</small></div></div>
+      <div className="access-brand"><span><Sparkles size={25}/></span><div><b>ستاره</b><small>همراه خانواده</small></div></div>
       <div className="access-mark"><LockKeyhole size={25}/></div>
       <h1>{isSetup ? 'قفل والد را تنظیم کنید' : 'ورود والدین'}</h1>
       <p>{isSetup ? 'یک رمز ۴ تا ۶ رقمی انتخاب کنید. این رمز فقط روی همین دستگاه نگهداری می‌شود.' : 'برای مدیریت کارها، جایزه‌ها و اطلاعات خانواده، رمز والد را وارد کنید.'}</p>
@@ -70,7 +70,7 @@ export default function AccessGate({ mode, childrenList, onUnlocked, onKidMode }
       </form>
       {isSetup ? <div className="access-safety"><ShieldCheck size={17}/> هر گوشی رمز جداگانه دارد. این قفل اطلاعات را رمزگذاری نمی‌کند؛ از رمز ساده و تکراری پرهیز کنید.</div> : <>
         {childrenList.length > 0 && <div className="kid-entry"><div className="kid-entry-heading">ورود کودک</div><div className="kid-entry-list">{childrenList.map(child => <button key={child.id} onClick={() => onKidMode(child.id)}><span className={`kid-entry-avatar ${child.color}`}>{child.photo ? <img src={child.photo} alt=""/> : child.avatar}</span><span>{child.name}</span><ArrowRight size={16}/></button>)}</div></div>}
-        <div className="access-safety"><ShieldCheck size={17}/> اطلاعات خانواده روی دستگاه می‌ماند؛ رمز والد با حساب ابری همگام نمی‌شود.</div>
+        <div className="access-safety"><ShieldCheck size={17}/> اطلاعات روی دستگاه ذخیره می‌شود و در صورت استفاده از اتصال ابری، به Firebase نیز ارسال می‌شود؛ رمز والد همگام نمی‌شود.</div>
       </>}
     </section>
   </main>;

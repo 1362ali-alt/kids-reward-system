@@ -124,3 +124,11 @@ button:disabled{cursor:not-allowed;opacity:.58}
 .ledger-filters label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #536258; font-weight: 600; }
 .ledger-filters select, .ledger-filters input { min-height: 40px; max-width: 100%; border: 1px solid #d8e1d9; border-radius: 8px; padding: 8px; background: #fff; color: #39483f; font: inherit; }
 .ledger-count { font-size: 12px; color: #61766a; margin: 10px 0; }
+.getting-started { margin: 0 0 16px; padding: 16px 20px; }
+.getting-started summary { cursor: pointer; color: #315c41; font-size: 15px; font-weight: 700; line-height: 1.8; }
+.getting-started summary span { display: block; margin-right: 20px; color: #738578; font-size: 12px; font-weight: 400; }
+.getting-started-content { color: #526457; font-size: 13px; line-height: 2; }
+.getting-started-content h3 { font-size: 14px; color: #315c41; margin: 16px 0 4px; }
+.getting-started-content ul, .getting-started-content ol { padding-right: 22px; }
+.getting-started-content li { margin-bottom: 10px; }
+.getting-started-content button { border: 1px solid #dbe8dd; border-radius: 8px; padding: 7px 10px; background: #f3f9f3; color: #315c41; font: inherit; cursor: pointer; }
