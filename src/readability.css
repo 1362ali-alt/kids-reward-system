@@ -120,3 +120,7 @@ button:disabled{cursor:not-allowed;opacity:.58}
 .kid-request-history b { font-size: 13px; }
 .kid-request-history small { margin-top: 4px; color: #6b7e70; font-size: 11px; }
 .kid-request-history li > span { font-size: 12px; color: #346f4a; text-align: left; }
+.ledger-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 16px 0 8px; }
+.ledger-filters label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #536258; font-weight: 600; }
+.ledger-filters select, .ledger-filters input { min-height: 40px; max-width: 100%; border: 1px solid #d8e1d9; border-radius: 8px; padding: 8px; background: #fff; color: #39483f; font: inherit; }
+.ledger-count { font-size: 12px; color: #61766a; margin: 10px 0; }

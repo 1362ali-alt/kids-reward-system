@@ -592,3 +592,32 @@ describe('child reward request history', () => {
     view.unmount(); render(<App/>); fireEvent.click(screen.getByRole('button',{name:/آوا/})); expect(within(screen.getByRole('region',{name:'درخواست‌های من'})).getByText('تحویل داده شد')).toBeTruthy();
   });
 });
+
+describe('ledger filters', () => {
+  it('filters history by child, type and text without changing records, and includes legacy and removed children', async () => {
+    const data=fixture(); data.children.push({...data.children[0],id:'all',name:'مریم'});
+    const event=(id,text,action,childId) => ({id,text,detail:`توضیح ${text}`,time:'امروز',kind:'task',...(action ? {action}:{}),...(childId === undefined ? {} : {childId})});
+    data.activity=[event('1','خواندن کتاب','task-earn','c'),event('2','جایزه بازی','reward-spend','all'),event('3','اصلاح قدیمی','undo','removed'),event('4','رویداد قدیمی',undefined,undefined)];
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav=await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'گزارش'}));
+    const panel=screen.getByRole('region',{name:'تاریخچه‌ی خانواده'}); expect(within(panel).getByRole('status').textContent).toContain('۴');
+    fireEvent.change(within(panel).getByLabelText('فرزند در تاریخچه'),{target:{value:'child:all'}});
+    expect(within(panel).getByText('جایزه بازی')).toBeTruthy(); expect(within(panel).queryByText('خواندن کتاب')).toBeNull();
+    fireEvent.change(within(panel).getByLabelText('نوع رویداد'),{target:{value:'task'}}); expect(within(panel).getByText('رویدادی با این فیلتر پیدا نشد.')).toBeTruthy();
+    fireEvent.change(within(panel).getByLabelText('نوع رویداد'),{target:{value:'reward'}}); fireEvent.change(within(panel).getByLabelText('جست‌وجوی تاریخچه'),{target:{value:'توضیح'}}); expect(within(panel).getByText('جایزه بازی')).toBeTruthy();
+    fireEvent.click(within(panel).getByRole('button',{name:'پاک کردن فیلترها'}));
+    fireEvent.change(within(panel).getByLabelText('فرزند در تاریخچه'),{target:{value:'child:removed'}}); expect(within(panel).getByText('اصلاح قدیمی')).toBeTruthy();
+    fireEvent.change(within(panel).getByLabelText('فرزند در تاریخچه'),{target:{value:'unassigned'}}); fireEvent.change(within(panel).getByLabelText('نوع رویداد'),{target:{value:'unknown'}}); expect(within(panel).getByText('رویداد قدیمی')).toBeTruthy();
+    expect(stored()).toEqual(data);
+  });
+  it('keeps filtered transaction actions operational', async () => {
+    const data=fixture(); data.children[0].balance=7; data.activity=[{id:'x',text:'بازی',detail:'آوا',time:'امروز',kind:'spend',action:'reward-spend',childId:'c',points:3,delta:-3,deliveryStatus:'pending'}];
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav=await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'گزارش'}));
+    fireEvent.change(screen.getByLabelText('نوع رویداد'),{target:{value:'reward'}}); fireEvent.click(screen.getByRole('button',{name:'بازگردانی'}));
+    await waitFor(()=>expect(stored().children[0].balance).toBe(10)); expect(stored().activity.find(item=>item.id==='x').reversedBy).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'بازگردانی'})).toBeNull();
+  });
+});
