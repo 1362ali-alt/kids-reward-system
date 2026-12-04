@@ -132,3 +132,7 @@ button:disabled{cursor:not-allowed;opacity:.58}
 .getting-started-content ul, .getting-started-content ol { padding-right: 22px; }
 .getting-started-content li { margin-bottom: 10px; }
 .getting-started-content button { border: 1px solid #dbe8dd; border-radius: 8px; padding: 7px 10px; background: #f3f9f3; color: #315c41; font: inherit; cursor: pointer; }
+.local-save-warning { position: sticky; top: 0; z-index: 100; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; background: #fff2dc; border: 2px solid #b46a1e; color: #663b11; box-shadow: 0 3px 12px #4b32142b; }
+.local-save-warning p { max-width: 800px; margin: 4px 0 0; line-height: 1.8; font-size: 13px; }
+.local-save-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.local-save-actions button { min-height: 40px; padding: 8px 12px; background: white; border: 1px solid #b46a1e; border-radius: 8px; color: #663b11; font: inherit; cursor: pointer; }

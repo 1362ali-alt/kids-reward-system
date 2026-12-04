@@ -110,3 +110,19 @@ it('does not restore a backup while signed into the cloud', async () => {
   expect(JSON.parse(localStorage.getItem(key))).toEqual(local);
   expect(cloud.writes).not.toHaveBeenCalled();
 });
+
+it('blocks accepting cloud data while local storage is failing and preserves in-memory edits', async () => {
+  const local=family('آوا'); local.tasks=[{id:'t',title:'کتاب',childId:'c',points:2,status:'pending',category:'خانه',date:'امروز',dayKey:today()}];
+  localStorage.setItem(key,JSON.stringify(local)); await saveParentPin('1234');
+  const original=Storage.prototype.setItem; let fail=false; vi.spyOn(Storage.prototype,'setItem').mockImplementation(function(k,v){if(k===key && fail) throw new Error('quota');return original.call(this,k,v);});
+  render(<App/>); await waitFor(()=>expect(cloud.onData).toBeTypeOf('function'));
+  act(()=>{expect(cloud.onData(local)).toBe(true);cloud.onReady();});
+  fireEvent.click(screen.getByRole('button',{name:/آوا/})); fail=true; fireEvent.click(screen.getByRole('button',{name:'انجام دادم'})); await screen.findByText('ذخیره روی دستگاه انجام نشد');
+  act(()=>{expect(cloud.onData({...local,children:[{...local.children[0],balance:20}]})).toBe(false);});
+  fireEvent.click(screen.getByRole('button',{name:'ورود والد'}));fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}});fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+  const nav=await screen.findByRole('navigation',{name:'منوی اصلی'});fireEvent.click(within(nav).getByRole('button',{name:'تنظیمات'}));
+  fireEvent.click(screen.getByRole('button',{name:'استفاده از نسخهٔ ابری در این دستگاه'}));
+  expect(await screen.findByText(/ابتدا خطای ذخیرهٔ دستگاه را رفع کنید/)).toBeTruthy();
+  fail=false;fireEvent.click(screen.getByRole('button',{name:'تلاش دوباره برای ذخیره'}));
+  await waitFor(()=>expect(JSON.parse(localStorage.getItem(key)).tasks[0].submitted).toBe(true));expect(JSON.parse(localStorage.getItem(key)).children[0].balance).toBe(10);
+});

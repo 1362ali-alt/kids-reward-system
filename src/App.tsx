@@ -201,6 +201,8 @@ function loadData(): AppData {
 function App() {
   const [initial, setInitial] = useState(() => { try { return { data: loadData(), error: false }; } catch { return { data: freshData(), error: true }; } });
   const [data, setData] = useState<AppData>(initial.data);
+  const [localSaveFailed, setLocalSaveFailed] = useState(false);
+  const localSaveFailedRef = useRef(false);
   const [firebaseConfig, setFirebaseConfig] = useState<FamilyFirebaseConfig | null>(readFirebaseConfig);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const cloudUserRef = useRef<User | null>(null);
@@ -250,9 +252,19 @@ function App() {
   }, [accessMode]);
   useEffect(() => {
     if (initial.error) return;
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
-    catch { setToast('ذخیره‌سازی دستگاه انجام نشد؛ فضای خالی دستگاه را بررسی و از اطلاعات پشتیبان بگیرید.'); }
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); localSaveFailedRef.current = false; setLocalSaveFailed(false); }
+    catch { localSaveFailedRef.current = true; setLocalSaveFailed(true); }
   }, [data, initial.error]);
+  useEffect(() => {
+    if (!localSaveFailed) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [localSaveFailed]);
+  const retryLocalSave = () => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(dataRef.current)); localSaveFailedRef.current = false; setLocalSaveFailed(false); }
+    catch { localSaveFailedRef.current = true; setLocalSaveFailed(true); }
+  };
   useEffect(() => {
     if (initial.error) return;
     if (!firebaseConfig) { authStatusRef.current = 'unconfigured'; cloudUserRef.current = null; setCloudUser(null); setCloudStatus('unconfigured'); setCloudReady(false); return; }
@@ -399,7 +411,7 @@ function App() {
         return;
       }
     }
-    if (allowExit && window.confirm('از برنامه خارج شوید؟')) void NativeApp.exitApp();
+    if (allowExit && window.confirm(localSaveFailedRef.current ? 'ذخیره روی دستگاه انجام نشده و با خروج ممکن است تغییرات از بین بروند. با این وجود خارج شوید؟' : 'از برنامه خارج شوید؟')) void NativeApp.exitApp();
   };
   useEffect(() => {
     let disposed = false;
@@ -648,6 +660,7 @@ function App() {
     setToast('پرداخت نقدی انجام‌شده ثبت شد.');
   };
   const useCloudData = () => {
+    if (localSaveFailedRef.current) { setToast('ابتدا خطای ذخیرهٔ دستگاه را رفع کنید و از اطلاعات فعلی پشتیبان بگیرید.'); return; }
     const remote = pendingCloudData.current;
     if (!remote || !cloudUser || !cloudConflict.current || cloudWritePending) return;
     if (!window.confirm('نسخهٔ ابری جایگزین اطلاعات این دستگاه شود؟ تغییرات محلی ادغام نمی‌شوند. ابتدا از اطلاعات فعلی پشتیبان بگیرید.')) return;
@@ -717,6 +730,7 @@ function App() {
   };
   const importData = async (file?: File) => {
     if (!file) return;
+    if (localSaveFailedRef.current) { setToast('ابتدا خطای ذخیرهٔ دستگاه را رفع کنید و از اطلاعات فعلی پشتیبان بگیرید.'); return; }
     if (cloudWritePendingRef.current || cloudUserRef.current || !['signed-out', 'unconfigured'].includes(authStatusRef.current)) { setToast('پیش از بازیابی، اتصال ابری را بررسی کنید و از حساب ابری خارج شوید.'); return; }
     let imported: AppData;
     try {
@@ -725,6 +739,7 @@ function App() {
       if (!validAppData(candidate)) throw new Error('invalid file');
       imported = candidate;
     } catch { setToast('فایل پشتیبان معتبر نیست؛ اطلاعات فعلی تغییر نکرد.'); return; }
+    if (localSaveFailedRef.current) { setToast('ابتدا خطای ذخیرهٔ دستگاه را رفع کنید و از اطلاعات فعلی پشتیبان بگیرید.'); return; }
     if (cloudWritePendingRef.current || cloudUserRef.current || !['signed-out', 'unconfigured'].includes(authStatusRef.current)) { setToast('پیش از بازیابی، اتصال ابری را بررسی کنید و از حساب ابری خارج شوید.'); return; }
     if (!window.confirm('اطلاعات فعلی با نسخه پشتیبان جایگزین شود؟ ابتدا از اطلاعات کنونی پشتیبان بگیرید. تنظیمات ابری تغییر نمی‌کند.')) return;
     const day = todayKey();
@@ -758,8 +773,8 @@ function App() {
 
   if (initial.error && recoveryUnlock) return <AccessGate mode="locked" childrenList={[]} onUnlocked={() => { setRecoveryAuthorized(true); setRecoveryUnlock(false); }} onKidMode={() => {}}/>;
   if (initial.error) return <main className="access-screen" dir="rtl"><section className="access-card"><h1>اطلاعات دستگاه خوانده نشد</h1><p>برای جلوگیری از حذف اطلاعات، ذخیره‌سازی و همگام‌سازی متوقف شد. ابتدا اطلاعات اصلی را دانلود کنید؛ سپس می‌توانید یک پشتیبان معتبر را جایگزین کنید.</p><button className="primary-btn" disabled={backupBusy} onClick={() => void exportData(true)}>{backupBusy ? 'در حال ذخیره…' : 'ذخیره اطلاعات اصلی'}</button>{recoveryAuthorized ? <label className="recovery-import">بازیابی از فایل پشتیبان<input type="file" accept="application/json,.json" onChange={event => { void recoverLocalBackup(event.target.files?.[0]); event.target.value = ''; }}/></label> : <button className="soft-btn recovery-unlock" onClick={() => setRecoveryUnlock(true)}>ورود والد برای بازیابی</button>}<p>در این مرحله تنظیمات حساب ابری تغییر نمی‌کند.</p>{recoveryError && <p role="alert">{recoveryError}</p>}</section></main>;
-  if (accessMode === 'setup' || accessMode === 'locked') return <AccessGate mode={accessMode} childrenList={data.children} onUnlocked={() => setAccessMode('parent')} onKidMode={childId => { setActiveKidId(childId); setAccessMode('kid'); }}/>
-  if (accessMode === 'kid') return <KidMode child={data.children.find(child => child.id === activeKidId)} tasks={data.tasks} rewards={data.rewards} requests={data.requests ?? []} activity={data.activity} rate={data.pointsToToman} onSubmitTask={submitTaskForApproval} onToggleStep={toggleTaskStep} onRequestReward={requestReward} onExit={() => setAccessMode('locked')}/>;
+  if (accessMode === 'setup' || accessMode === 'locked') return <>{localSaveFailed && <LocalSaveWarning onRetry={retryLocalSave}/>}<AccessGate mode={accessMode} childrenList={data.children} onUnlocked={() => setAccessMode('parent')} onKidMode={childId => { setActiveKidId(childId); setAccessMode('kid'); }}/></>
+  if (accessMode === 'kid') return <>{localSaveFailed && <LocalSaveWarning onRetry={retryLocalSave}/>}<KidMode child={data.children.find(child => child.id === activeKidId)} tasks={data.tasks} rewards={data.rewards} requests={data.requests ?? []} activity={data.activity} rate={data.pointsToToman} onSubmitTask={submitTaskForApproval} onToggleStep={toggleTaskStep} onRequestReward={requestReward} onExit={() => setAccessMode('locked')}/></>;
 
   const dashboard = <>
     <section className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-dot"/> فضای گرم خانواده‌ی شما</div><h1>سلام، روزتون پر از <em>لبخند!</em> <span>☀️</span></h1><p>برای خانواده‌تان یک روز پربار و شاد بسازیم.</p></div><button className="primary-btn" onClick={() => openModal('task')}><Plus size={18}/> تعریف کار</button></section>
@@ -772,7 +787,7 @@ function App() {
       <section className="quote-card"><div className="quote-top"><span className="quote-icon">💛</span><span className="quote-label">یادآوری امروز</span></div><blockquote>«تشویق، تلاش بچه‌ها را به عادت‌های قشنگ تبدیل می‌کند.»</blockquote><div className="quote-bottom"><span/> یک جمله‌ی مهربان، روزی به‌یادماندنی می‌سازد <span>✦</span></div><div className="quote-decoration">“</div></section></div>
   </>;
 
-  return <div className="app-shell" dir="rtl">
+  return <>{localSaveFailed && <LocalSaveWarning onRetry={retryLocalSave} onBackup={() => void exportData()} backupBusy={backupBusy}/>}<div className="app-shell" dir="rtl">
     <aside className={`sidebar ${mobileMenu ? 'show' : ''}`}>
       <div className="brand"><span className="brand-mark"><Sparkles size={22}/></span><div><strong>ستاره</strong><small>با هم رشد می‌کنیم</small></div><button className="icon-btn close-menu" onClick={() => setMobileMenu(false)} aria-label="بستن منو"><X size={20}/></button></div>
       <div className="family-card"><div className="family-avatar">🏡</div><div><strong>خانواده‌ی ما</strong><span>{toFa(data.children.length)} عضو</span></div><ChevronLeft size={18} className="muted"/></div>
@@ -798,7 +813,11 @@ function App() {
     {modal && <Modal title={modal === 'child' ? (editing ? 'ویرایش اطلاعات فرزند' : 'افزودن فرزند') : modal === 'task' ? (editing ? 'ویرایش کار امروز' : 'تعریف کار یک‌باره') : modal === 'routine' ? (editing ? 'ویرایش برنامه‌ی روزانه' : 'افزودن برنامه‌ی روزانه') : modal === 'adjustment' ? 'اصلاح موجودی ستاره' : (editing ? 'ویرایش جایزه' : 'ساخت جایزه‌ی تازه')} onClose={closeModal}>{modal === 'adjustment' ? <AdjustmentForm child={editing as Child | undefined} onAdjust={adjustStars} onClose={closeModal}/> : <FormContent type={modal} item={editing} childrenList={data.children} onChild={saveChild} onTask={saveTask} onRoutine={saveRoutine} onParts={addActivityParts} onReward={saveReward} onClose={closeModal}/>}</Modal>}
     {cashoutOpen && <Modal title="تبدیل ستاره به پول نقد" onClose={() => setCashoutOpen(false)}><CashoutForm childrenList={data.children} rate={data.pointsToToman} onCashOut={cashOutStars} onClose={() => setCashoutOpen(false)}/></Modal>}
     {toast && <div className="toast" role="status"><span><Check size={18}/></span>{toast}<button onClick={() => setToast('')} aria-label="بستن"><X size={18}/></button></div>}
-  </div>;
+  </div></>;
+}
+
+function LocalSaveWarning({ onRetry, onBackup, backupBusy }: { onRetry: () => void; onBackup?: () => void; backupBusy?: boolean }) {
+  return <section className="local-save-warning" role="alert" dir="rtl"><div><b>ذخیره روی دستگاه انجام نشد</b><p>تغییرات فعلی ممکن است با بستن یا بارگذاری دوبارهٔ برنامه از بین بروند. فضای دستگاه را بررسی کنید و دوباره ذخیره کنید. برای پشتیبان از اطلاعات فعلی به حالت والد بروید؛ ذخیرهٔ پشتیبان را نیز بررسی کنید.</p></div><div className="local-save-actions"><button type="button" onClick={onRetry}>تلاش دوباره برای ذخیره</button>{onBackup && <button type="button" disabled={backupBusy} onClick={onBackup}>{backupBusy ? 'در حال ذخیره…' : 'پشتیبان از اطلاعات فعلی'}</button>}</div></section>;
 }
 
 type TrendPoint = { key: string; label: string; earned: number; spent: number; tasks: number };

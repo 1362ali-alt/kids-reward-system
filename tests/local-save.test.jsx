@@ -1,0 +1,40 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { webcrypto } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import App from '../src/App';
+import * as backup from '../src/backup';
+import { saveParentPin } from '../src/parentAccess';
+const key='setareh-family-data-v2';
+const day=()=>new Intl.DateTimeFormat('fa-IR-u-ca-persian-nu-latn',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()).replaceAll('/','-');
+const family=()=>({version:2,dayKey:day(),pointsToToman:1000,children:[{id:'c',name:'آوا',birthDate:'1394-01-01',avatar:'👧',color:'pink',balance:10}],tasks:[{id:'t',title:'کتاب',childId:'c',points:2,status:'pending',category:'خانه',date:'امروز',dayKey:day()}],routines:[],rewards:[],requests:[],activity:[]});
+beforeEach(()=>{localStorage.clear();Object.defineProperty(globalThis,'crypto',{value:webcrypto,configurable:true});vi.spyOn(window,'confirm').mockReturnValue(true);});
+afterEach(()=>{cleanup();vi.restoreAllMocks();});
+it('keeps a persistent warning across child and lock screens, backs up memory, and retries latest data', async()=>{
+  const initial=family(); localStorage.setItem(key,JSON.stringify(initial)); await saveParentPin('1234');
+  const original=Storage.prototype.setItem; let fail=false;
+  vi.spyOn(Storage.prototype,'setItem').mockImplementation(function(k,v){if(k===key && fail) throw new Error('quota');return original.call(this,k,v);});
+  const save=vi.spyOn(backup,'saveBackup').mockResolvedValue('saved'); render(<App/>);
+  fireEvent.click(screen.getByRole('button',{name:/آوا/})); fail=true; fireEvent.click(screen.getByRole('button',{name:'انجام دادم'}));
+  await screen.findByText('ذخیره روی دستگاه انجام نشد'); expect(JSON.parse(localStorage.getItem(key)).tasks[0].submitted).toBeUndefined();
+  const unload=new Event('beforeunload',{cancelable:true}); window.dispatchEvent(unload); expect(unload.defaultPrevented).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'تلاش دوباره برای ذخیره'})); expect(screen.getByText('ذخیره روی دستگاه انجام نشد')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:/ورود والد/})); expect(screen.getByText('ذخیره روی دستگاه انجام نشد')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}});fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+  await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(screen.getByRole('button',{name:'پشتیبان از اطلاعات فعلی'}));
+  await waitFor(()=>expect(save).toHaveBeenCalled()); expect(JSON.parse(save.mock.calls[0][1]).data.tasks[0].submitted).toBe(true);
+  fail=false; fireEvent.click(screen.getByRole('button',{name:'تلاش دوباره برای ذخیره'}));
+  await waitFor(()=>expect(screen.queryByText('ذخیره روی دستگاه انجام نشد')).toBeNull()); expect(JSON.parse(localStorage.getItem(key)).tasks[0].submitted).toBe(true);
+  const after=new Event('beforeunload',{cancelable:true}); window.dispatchEvent(after); expect(after.defaultPrevented).toBe(false);
+});
+it('blocks restore when local changes failed to save', async()=>{
+  const initial=family(); localStorage.setItem(key,JSON.stringify(initial)); await saveParentPin('1234');
+  const original=Storage.prototype.setItem; let fail=false; vi.spyOn(Storage.prototype,'setItem').mockImplementation(function(k,v){if(k===key && fail) throw new Error('quota');return original.call(this,k,v);});
+  render(<App/>); fireEvent.click(screen.getByRole('button',{name:/آوا/})); fail=true; fireEvent.click(screen.getByRole('button',{name:'انجام دادم'})); await screen.findByText('ذخیره روی دستگاه انجام نشد');
+  fireEvent.click(screen.getByRole('button',{name:/ورود والد/})); fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}});fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+  const nav=await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'تنظیمات'}));
+  const input=screen.getByLabelText('بازیابی از فایل پشتیبان'); const read=vi.fn(async()=>JSON.stringify(family()));
+  fireEvent.change(input,{target:{files:[{name:'backup.json',text:read}]}}); expect(read).not.toHaveBeenCalled(); expect(JSON.parse(localStorage.getItem(key))).toEqual(initial);
+  expect(await screen.findByText(/ابتدا خطای ذخیرهٔ دستگاه را رفع کنید/)).toBeTruthy();
+});
