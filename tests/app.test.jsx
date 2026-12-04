@@ -536,3 +536,30 @@ it('schedules, reschedules and records Quran review without affecting stars', as
   fireEvent.click(screen.getByRole('button',{name:'تغییر تاریخ مرور'})); fireEvent.change(screen.getByLabelText('تاریخ شمسی مرور'),{target:{value:''}}); fireEvent.click(screen.getByRole('button',{name:'ذخیره تاریخ مرور'}));
   await waitFor(() => expect(stored().quranEntries.every(entry => !entry.reviewOn)).toBe(true));
 });
+
+describe('pending reward deliveries', () => {
+  it('lists only undelivered current transactions and delivers without changing the balance', async () => {
+    const data = fixture(); const reward = {id:'a',text:'دوچرخه',detail:'آوا',time:'امروز',kind:'spend',action:'reward-spend',childId:'c',points:3,delta:-3,deliveryStatus:'pending'};
+    data.activity = [reward,{...reward,id:'legacy',text:'قدیمی',deliveryStatus:undefined},{...reward,id:'delivered',text:'تحویل‌شده قبلی',deliveryStatus:'delivered'},{...reward,id:'reversed',text:'بازگردانده',reversedBy:'rev'}, {id:'rev',text:'اصلاح',detail:'آوا',time:'امروز',kind:'earn',action:'undo',points:3,delta:3}];
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav=await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'جایزه‌ها'}));
+    const panel=screen.getByRole('region',{name:'جایزه‌های در انتظار تحویل'});
+    expect(within(panel).getByText('دوچرخه')).toBeTruthy(); expect(within(panel).queryByText('قدیمی')).toBeNull(); expect(within(panel).queryByText('بازگردانده')).toBeNull(); expect(within(panel).queryByText('تحویل‌شده قبلی')).toBeNull();
+    window.confirm.mockReturnValueOnce(false); fireEvent.click(within(panel).getByRole('button',{name:'ثبت تحویل جایزه'})); expect(stored().activity[0].deliveryStatus).toBe('pending');
+    fireEvent.click(within(panel).getByRole('button',{name:'ثبت تحویل جایزه'}));
+    await waitFor(() => expect(stored().activity[0].deliveryStatus).toBe('delivered'));
+    expect(stored().children[0].balance).toBe(10); expect(screen.queryByRole('region',{name:'جایزه‌های در انتظار تحویل'})).toBeNull();
+    fireEvent.click(within(nav).getByRole('button',{name:'گزارش'})); expect(screen.getByText('ثبت‌های جایزه')).toBeTruthy();
+  });
+  it('removes reversed pending delivery and restores stars once', async () => {
+    const data = fixture(); data.children[0].balance=7; data.requests=[{id:'rq',childId:'c',rewardId:'r',title:'بازی',points:3,status:'approved',time:'امروز'}]; data.activity=[{id:'x',text:'بازی',detail:'آوا',time:'امروز',kind:'spend',action:'reward-spend',requestId:'rq',childId:'c',points:3,delta:-3,deliveryStatus:'pending'}];
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(data)); await saveParentPin('1234'); render(<App/>);
+    fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}}); fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+    const nav=await screen.findByRole('navigation',{name:'منوی اصلی'}); fireEvent.click(within(nav).getByRole('button',{name:'جایزه‌ها'}));
+    fireEvent.click(within(screen.getByRole('region',{name:'جایزه‌های در انتظار تحویل'})).getByRole('button',{name:'بازگردانی'}));
+    await waitFor(() => expect(stored().children[0].balance).toBe(10));
+    expect(stored().requests[0].status).toBe('reversed'); expect(stored().activity.find(item=>item.id==='x').reversedBy).toBeTruthy();
+    expect(screen.queryByRole('region',{name:'جایزه‌های در انتظار تحویل'})).toBeNull();
+  });
+});
