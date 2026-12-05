@@ -69,3 +69,16 @@ it('allows explicit turn assignment while automatic routines are paused',async()
  const data=family();data.rotations=[plan()];data.routinesPaused=true;localStorage.setItem(key,JSON.stringify(data));await saveParentPin('1234');render(<App/>);await enter();
  fireEvent.click(within(panel()).getByRole('button',{name:'واگذاری به آوا'}));await waitFor(()=>expect(stored().tasks).toHaveLength(1));expect(stored().routinesPaused).toBe(true);expect(stored().children).toEqual(data.children);
 });
+
+it('edits future rotation order and details without changing an open or completed task',async()=>{
+ const data=family();data.rotations=[{...plan(),childIds:['b','a']}];data.tasks=[{...task(),evidenceText:'گزارش قبلی',submitted:true}];localStorage.setItem(key,JSON.stringify(data));await saveParentPin('1234');const view=render(<App/>);const nav=await enter();
+ fireEvent.click(within(panel()).getByRole('button',{name:'ویرایش نوبت‌بندی گلدان'}));const form=within(panel()).getByRole('form',{name:'ویرایش نوبت‌بندی گلدان'});
+ fireEvent.click(within(form).getByRole('button',{name:'بردن آوا به نوبت زودتر'}));fireEvent.change(within(form).getByLabelText('عنوان نوبت‌بندی'),{target:{value:'گیاه'}});fireEvent.change(within(form).getByLabelText('ستارهٔ نوبت‌بندی'),{target:{value:'5'}});fireEvent.change(within(form).getByLabelText('مراحل نوبت‌بندی'),{target:{value:'برگ‌ها را بررسی کن'}});
+ window.confirm.mockReturnValueOnce(false);fireEvent.click(within(form).getByRole('button',{name:'ذخیره تغییرات نوبت‌بندی'}));expect(stored().rotations[0]).toEqual(data.rotations[0]);
+ fireEvent.click(within(form).getByRole('button',{name:'ذخیره تغییرات نوبت‌بندی'}));await waitFor(()=>expect(stored().rotations[0]).toMatchObject({title:'گیاه',points:5,childIds:['a','b'],steps:['برگ‌ها را بررسی کن']}));
+ expect(stored().tasks).toEqual(data.tasks);expect(stored().children).toEqual(data.children);
+ view.unmount();render(<App/>);await enter();expect(within(panel()).getByRole('button',{name:'واگذاری به آوا'}).disabled).toBe(true);
+ const row=screen.getAllByText('گلدان').map(el=>el.closest('.task-row')).find(Boolean);fireEvent.click(within(row).getByRole('button',{name:'تأیید'}));await waitFor(()=>expect(stored().children[0].balance).toBe(12));
+ fireEvent.click(within(panel()).getByRole('button',{name:'واگذاری به آوا'}));await waitFor(()=>expect(stored().tasks).toHaveLength(2));expect(stored().tasks[0]).toMatchObject({title:'گیاه',points:5,childId:'a',steps:[{title:'برگ‌ها را بررسی کن',done:false}]});expect(stored().tasks[1].evidenceText).toBe('گزارش قبلی');
+ expect(nav).toBeTruthy();
+});
