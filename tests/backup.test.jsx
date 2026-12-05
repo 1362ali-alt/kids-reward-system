@@ -72,3 +72,12 @@ it('accepts a saved review date and rejects a malformed one without modifying da
   await screen.findByText(/فایل پشتیبان معتبر نیست/);
   expect(JSON.parse(localStorage.getItem(key)).quranEntries[0].reviewOn).toBe('1403-12-30');
 });
+
+it('round-trips task report text and photo', async () => {
+  const save=vi.spyOn(backup,'saveBackup').mockResolvedValue('saved');await enter();
+  const data=family('مریم');data.tasks=[{id:'x',title:'تمرین',childId:'c',points:2,status:'pending',category:'درس',date:'امروز',dayKey:day(),submitted:true,evidenceText:'تمرین انجام شد',evidencePhoto:'data:image/jpeg;base64,YWJj'}];
+  fireEvent.change(screen.getByLabelText('بازیابی از فایل پشتیبان'),{target:{files:[file(JSON.stringify(data))]}});
+  await waitFor(()=>expect(JSON.parse(localStorage.getItem(key)).tasks[0].evidenceText).toBe('تمرین انجام شد'));
+  fireEvent.click(screen.getByRole('button',{name:'دریافت فایل پشتیبان'}));await waitFor(()=>expect(save).toHaveBeenCalled());
+  expect(JSON.parse(save.mock.calls[0][1]).data.tasks[0]).toEqual(data.tasks[0]);
+});

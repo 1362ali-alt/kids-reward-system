@@ -96,6 +96,8 @@ export function friendlyFirebaseError(error: unknown): string {
     case 'firestore/permission-denied': return 'دسترسی پایگاه‌داده رد شد؛ قواعد Firestore را طبق راهنمای پروژه تنظیم کنید.';
     case 'auth/network-request-failed':
     case 'unavailable': return 'اتصال اینترنت برقرار نیست؛ اطلاعات این گوشی همچنان ذخیره می‌شود.';
+    case 'resource-exhausted':
+    case 'firestore/resource-exhausted': return 'فضا یا سهمیهٔ Firebase کافی نیست؛ داده‌ها را روی دستگاه نگه دارید و پشتیبان بگیرید. اندازهٔ عکس‌ها و سهمیه را بررسی کنید.';
     case 'cloud-conflict': return 'تغییر هم‌زمان در حساب ابری تشخیص داده شد؛ همگام‌سازی متوقف است. پیش از تلاش دوباره، از اطلاعات این دستگاه پشتیبان بگیرید.';
     case 'invalid-cloud-data': return 'اطلاعات ابری قابل خواندن نیست.';
     default: return 'اتصال ابری برقرار نشد. تنظیم Firebase و اینترنت را بررسی کنید.';

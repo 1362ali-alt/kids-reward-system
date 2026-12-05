@@ -126,3 +126,18 @@ it('blocks accepting cloud data while local storage is failing and preserves in-
   fail=false;fireEvent.click(screen.getByRole('button',{name:'تلاش دوباره برای ذخیره'}));
   await waitFor(()=>expect(JSON.parse(localStorage.getItem(key)).tasks[0].submitted).toBe(true));expect(JSON.parse(localStorage.getItem(key)).children[0].balance).toBe(10);
 });
+
+it('accepts a simulated remote child task report for parent review and approval', async () => {
+  const local=family('آوا'); local.tasks=[{id:'t',title:'تکلیف مدرسه',childId:'c',points:3,status:'pending',category:'درس',date:'امروز',dayKey:today()}];
+  localStorage.setItem(key,JSON.stringify(local));await saveParentPin('1234'); render(<App/>);
+  await waitFor(()=>expect(cloud.onData).toBeTypeOf('function'));
+  act(()=>{expect(cloud.onData(local)).toBe(true);cloud.onReady();});
+  const remote={...local,tasks:[{...local.tasks[0],submitted:true,evidenceText:'صفحه ۱۰ حل شد',evidencePhoto:'data:image/jpeg;base64,YWJj'}]};
+  act(()=>{expect(cloud.onData(remote)).toBe(true);cloud.onReady();});
+  await waitFor(()=>expect(JSON.parse(localStorage.getItem(key)).tasks[0].evidenceText).toBe('صفحه ۱۰ حل شد'));
+  fireEvent.change(screen.getByLabelText('رمز والد'),{target:{value:'1234'}});fireEvent.click(screen.getByRole('button',{name:'ورود به حالت والد'}));
+  const nav=await screen.findByRole('navigation',{name:'منوی اصلی'});fireEvent.click(within(nav).getByRole('button',{name:'کارها'}));
+  const task=screen.getAllByText('تکلیف مدرسه').map(el=>el.closest('.task-row')).find(Boolean);
+  fireEvent.click(within(task).getByText(/توضیح و عکس فرزند/));expect(within(task).getByText('صفحه ۱۰ حل شد')).toBeTruthy();expect(within(task).getByAltText('عکس کار تکلیف مدرسه')).toBeTruthy();
+  fireEvent.click(within(task).getByRole('button',{name:'تأیید'}));await waitFor(()=>expect(JSON.parse(localStorage.getItem(key)).children[0].balance).toBe(13));
+});

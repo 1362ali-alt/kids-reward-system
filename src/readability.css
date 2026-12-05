@@ -136,3 +136,24 @@ button:disabled{cursor:not-allowed;opacity:.58}
 .local-save-warning p { max-width: 800px; margin: 4px 0 0; line-height: 1.8; font-size: 13px; }
 .local-save-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .local-save-actions button { min-height: 40px; padding: 8px 12px; background: white; border: 1px solid #b46a1e; border-radius: 8px; color: #663b11; font: inherit; cursor: pointer; }
+.kid-task-evidence { align-items: flex-start; }
+.kid-task-body { overflow-wrap: anywhere; }
+.evidence-editor { margin-top: 9px; font-size: 12px; color: #526457; }
+.evidence-editor summary { cursor: pointer; font-weight: 700; color: #315c41; }
+.evidence-editor summary span { font-weight: 400; }
+.evidence-editor p { line-height: 1.8; }
+.evidence-editor label:not(.evidence-upload) { display: flex; flex-direction: column; gap: 5px; }
+.evidence-editor textarea { width: 100%; min-width: 0; padding: 8px; border: 1px solid #d8e1d9; border-radius: 8px; font: inherit; resize: vertical; }
+.evidence-upload { display: block; margin: 10px 0; font-weight: 600; }
+.evidence-upload input { display: block; max-width: 100%; margin: 6px 0; font: inherit; }
+.evidence-preview img, .task-evidence img { display: block; max-width: 100%; max-height: 300px; object-fit: contain; border-radius: 8px; margin: 8px 0; }
+.evidence-preview button { padding: 6px 10px; border: 1px solid #d8e1d9; border-radius: 8px; background: #fff; color: #315c41; font: inherit; }
+.evidence-editor [role="alert"] { color: #a32f2f; }
+.task-evidence { margin-top: 7px; font-size: 12px; color: #315c41; }
+.task-evidence summary { cursor: pointer; font-weight: 700; }
+.task-evidence p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.task-info { overflow-wrap: anywhere; }
+.kid-sync-status { margin: 0 0 12px; padding: 9px 12px; border-radius: 9px; color: #4f6554; background: #f2f7f1; font-size: 12px; line-height: 1.8; }
+.previous-submissions { margin-bottom: 16px; padding: 16px 20px; }
+.previous-submissions h3 { font-size: 15px; color: #315c41; margin: 0; }
+.previous-submissions > p { color: #66796a; font-size: 12px; line-height: 1.8; }
