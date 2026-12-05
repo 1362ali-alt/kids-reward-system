@@ -157,3 +157,17 @@ button:disabled{cursor:not-allowed;opacity:.58}
 .previous-submissions { margin-bottom: 16px; padding: 16px 20px; }
 .previous-submissions h3 { font-size: 15px; color: #315c41; margin: 0; }
 .previous-submissions > p { color: #66796a; font-size: 12px; line-height: 1.8; }
+.rotation-plans { margin: 20px 0; padding: 20px; }
+.rotation-plans > h2 { font-size: 16px; color: #315c41; margin: 0; }
+.rotation-plans p { color: #61766a; font-size: 12px; line-height: 1.9; }
+.rotation-plans summary { cursor: pointer; font-weight: 700; color: #315c41; }
+.rotation-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 12px; align-items: end; }
+.rotation-form > label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
+.rotation-form input:not([type="checkbox"]), .rotation-form select, .rotation-form textarea { padding: 8px; min-height: 40px; border: 1px solid #d8e1d9; border-radius: 8px; background: #fff; font: inherit; }
+.rotation-form fieldset { grid-column: 1 / -1; border: 1px solid #d8e1d9; border-radius: 8px; padding: 10px; }
+.rotation-form fieldset label { display: inline-flex; align-items: center; gap: 5px; margin: 5px 0 5px 14px; }
+.rotation-form input[type="checkbox"] { width: 20px; height: 20px; }
+.rotation-row { border-top: 1px solid #e7ece8; padding: 14px 0; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.rotation-row p { margin: 5px 0; }
+.rotation-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.rotation-actions button:disabled { opacity: .5; }

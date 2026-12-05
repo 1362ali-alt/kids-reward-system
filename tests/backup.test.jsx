@@ -81,3 +81,12 @@ it('round-trips task report text and photo', async () => {
   fireEvent.click(screen.getByRole('button',{name:'دریافت فایل پشتیبان'}));await waitFor(()=>expect(save).toHaveBeenCalled());
   expect(JSON.parse(save.mock.calls[0][1]).data.tasks[0]).toEqual(data.tasks[0]);
 });
+
+it('restores and exports rotation queues and assigned tasks without changing balances', async () => {
+ const save=vi.spyOn(backup,'saveBackup').mockResolvedValue('saved'); await enter();
+ const data=family('مریم');data.rotations=[{id:'turn',title:'گلدان',category:'خانه',points:2,childIds:['c'],steps:['آب بده']}];data.tasks=[{id:'t',rotationId:'turn',title:'گلدان',category:'خانه',points:2,childId:'c',status:'pending',date:'امروز',dayKey:day()}];
+ fireEvent.change(screen.getByLabelText('بازیابی از فایل پشتیبان'),{target:{files:[file(JSON.stringify(data))]}});
+ await waitFor(()=>expect(JSON.parse(localStorage.getItem(key)).rotations).toEqual(data.rotations));
+ fireEvent.click(screen.getByRole('button',{name:'دریافت فایل پشتیبان'}));await waitFor(()=>expect(save).toHaveBeenCalled());
+ const exported=JSON.parse(save.mock.calls[0][1]).data;expect(exported.rotations).toEqual(data.rotations);expect(exported.tasks).toEqual(data.tasks);expect(exported.children[0].balance).toBe(10);
+});
