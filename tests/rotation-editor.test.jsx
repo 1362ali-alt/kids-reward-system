@@ -5,6 +5,7 @@ import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import RotationPlans from '../src/RotationPlans';
 afterEach(()=>{cleanup();vi.restoreAllMocks();});
 it('does not save a stale editor when another update changes the plan',()=>{
+ vi.spyOn(window,'confirm').mockReturnValue(true);
  const plan={id:'r',title:'آب',category:'خانه',points:1,childIds:['a','b']};const childrenList=[{id:'a',name:'آوا'},{id:'b',name:'مریم'}];
  const onEdit=vi.fn(()=>true);const props={childrenList,tasks:[],onCreate:vi.fn(),onEdit,onAssign:vi.fn(),onSkip:vi.fn(),onRemove:vi.fn()};
  const {rerender}=render(<RotationPlans {...props} plans={[plan]}/>);fireEvent.click(screen.getByRole('button',{name:'ویرایش نوبت‌بندی آب'}));

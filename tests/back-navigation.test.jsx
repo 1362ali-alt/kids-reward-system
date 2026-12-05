@@ -19,8 +19,8 @@ beforeEach(() => {
   vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
-async function parent() {
-  localStorage.setItem(key, JSON.stringify(fixture()));
+async function parent(data = fixture()) {
+  localStorage.setItem(key, JSON.stringify(data));
   await saveParentPin('1234');
   const view = render(<App />);
   fireEvent.change(screen.getByLabelText('رمز والد'), {target: {value: '1234'}});
@@ -78,4 +78,18 @@ describe('native back navigation', () => {
     expect(screen.getByRole('heading', {name:'تنظیمات و پشتیبان'})).toBeTruthy();
     expect(exit).not.toHaveBeenCalled();
   });
+});
+
+it('protects rotation drafts on navigation, native back, manual lock, cancellation and browser unload', async () => {
+  const data=fixture();data.rotations=[{id:'r',title:'گلدان',category:'خانه',points:2,childIds:['c']}];
+  const {nav}=await parent(data);fireEvent.click(within(nav).getByRole('button',{name:'کارها'}));
+  fireEvent.click(screen.getByRole('button',{name:'ویرایش نوبت‌بندی گلدان'}));fireEvent.change(screen.getByLabelText('عنوان نوبت‌بندی'),{target:{value:'درخت'}});
+  const unload=new Event('beforeunload',{cancelable:true});window.dispatchEvent(unload);expect(unload.defaultPrevented).toBe(true);
+  window.confirm.mockReturnValueOnce(false);fireEvent.click(within(nav).getByRole('button',{name:'گزارش'}));expect(screen.getByLabelText('عنوان نوبت‌بندی').value).toBe('درخت');
+  window.confirm.mockReturnValueOnce(false);await pressBack();expect(screen.getByLabelText('عنوان نوبت‌بندی').value).toBe('درخت');
+  window.confirm.mockReturnValueOnce(false);fireEvent.click(screen.getByRole('button',{name:'قفل صفحه والد'}));expect(screen.getByLabelText('عنوان نوبت‌بندی').value).toBe('درخت');
+  window.confirm.mockReturnValueOnce(false);fireEvent.click(screen.getByRole('button',{name:'انصراف از ویرایش نوبت‌بندی'}));expect(screen.getByLabelText('عنوان نوبت‌بندی').value).toBe('درخت');
+  fireEvent.click(screen.getByRole('button',{name:'انصراف از ویرایش نوبت‌بندی'}));expect(screen.queryByLabelText('عنوان نوبت‌بندی')).toBeNull();
+  fireEvent.change(screen.getByLabelText('عنوان کار نوبتی'),{target:{value:'برنامه تازه'}});window.confirm.mockReturnValueOnce(false);await pressBack();expect(screen.getByLabelText('عنوان کار نوبتی').value).toBe('برنامه تازه');
+  await pressBack();expect(screen.getByRole('heading',{name:/سلام، روزتون/})).toBeTruthy();const cleanUnload=new Event('beforeunload',{cancelable:true});window.dispatchEvent(cleanUnload);expect(cleanUnload.defaultPrevented).toBe(false);
 });
